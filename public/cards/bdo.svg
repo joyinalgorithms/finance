@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 856 540" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bdoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#003399"/>
+      <stop offset="60%" stop-color="#002266"/>
+      <stop offset="100%" stop-color="#001133"/>
+    </linearGradient>
+    <radialGradient id="bdoYellowGlow" cx="90%" cy="10%" r="50%">
+      <stop offset="0%" stop-color="#FFD700" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#001133" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="856" height="540" rx="32" fill="url(#bdoGrad)"/>
+  <rect width="856" height="540" rx="32" fill="url(#bdoYellowGlow)"/>
+
+  <!-- Sleek Corporate Diagonal Accents -->
+  <line x1="-50" y1="500" x2="900" y2="100" stroke="#FFCC00" stroke-opacity="0.12" stroke-width="3"/>
+  <line x1="-50" y1="530" x2="900" y2="130" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2"/>
+  <circle cx="750" cy="120" r="160" stroke="#FFCC00" stroke-opacity="0.08" stroke-width="2" fill="none"/>
+</svg>

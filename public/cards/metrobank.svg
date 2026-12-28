@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 856 540" width="100%" height="100%">
+  <defs>
+    <linearGradient id="mbGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D47A1"/>
+      <stop offset="60%" stop-color="#062250"/>
+      <stop offset="100%" stop-color="#020E22"/>
+    </linearGradient>
+    <radialGradient id="mbDiamondGlow" cx="80%" cy="25%" r="60%">
+      <stop offset="0%" stop-color="#42A5F5" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#020E22" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="856" height="540" rx="32" fill="url(#mbGrad)"/>
+  <rect width="856" height="540" rx="32" fill="url(#mbDiamondGlow)"/>
+
+  <!-- Diamond Geometry Facets -->
+  <polygon points="720,60 820,160 720,260 620,160" fill="#FFFFFF" fill-opacity="0.04" stroke="#42A5F5" stroke-opacity="0.1" stroke-width="2"/>
+  <polygon points="720,10 870,160 720,310 570,160" fill="none" stroke="#FFFFFF" stroke-opacity="0.03" stroke-width="1.5"/>
+</svg>

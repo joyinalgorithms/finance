@@ -1,0 +1,6 @@
+{
+  "name": "Finance Tracker",
+  "description": "Minimalist personal finance and allocation tracking web application with multi-account fund source tracking, bi-directional budget planning, wishlist integration, and interactive financial visualizations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

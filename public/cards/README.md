@@ -1,20 +1,9 @@
-# Card Background Images Guide
+# Bank Card and Logo Images
 
-Place your debit/credit card background images in this folder (`/public/cards/`):
+Each bank or wallet uses a matching pair of files in `/public/cards/`: `<bank>.png` for the fund-source card background and `<bank>logo.png` for its logo. The app matches these assets by account ID or normalized bank name. Logos appear in both the onboarding picker and the fund-source cards.
 
-| Bank / E-Wallet | Recommended Filename | Static URL in App |
-| :--- | :--- | :--- |
-| **MariBank** | `maribank.png` | `/cards/maribank.png` |
-| **Landbank** | `landbank.png` | `/cards/landbank.png` |
-| **GCash** | `gcash.png` | `/cards/gcash.png` |
-| **Maya** | `maya.png` | `/cards/maya.png` |
-| **BDO Unibank** | `bdo.png` | `/cards/bdo.png` |
-| **Metrobank** | `metrobank.png` | `/cards/metrobank.png` |
-| **BPI** | `bpi.png` | `/cards/bpi.png` |
-| **GoTyme** | `gotyme.png` | `/cards/gotyme.png` |
-| **UnionBank** | `unionbank.png` | `/cards/unionbank.png` |
+Available filename pairs:
 
-### Image Recommendations:
-- **Aspect Ratio**: Standard card proportion ~ **1.58 : 1** (e.g. `1000 x 630 px` or `800 x 500 px`).
-- **Format**: PNG, JPG, or WebP.
-- **Vercel & Production Ready**: Files inside `/public/` are automatically served statically at the root domain by Vite and Vercel without requiring any backend configuration!
+`bdo`, `bpi`, `chinabank`, `eastwest`, `gcash`, `gotyme`, `landbank`, `maribank`, `maya`, `metrobank`, `paypal`, `pnb`, `rcbc`, `securitybank`, and `unionbank`.
+
+For example, `/cards/bdo.png` is the BDO card background and `/cards/bdologo.png` is its logo. Files in `public` are served by Vite as static assets. Cash and custom institutions without a matching pair keep the existing gradient and generated icon fallbacks.

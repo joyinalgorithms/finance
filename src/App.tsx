@@ -20,6 +20,8 @@ import { IncomePlanningView } from './components/income/IncomePlanningView';
 import { WishlistView } from './components/wishlist/WishlistView';
 import { AccountsView } from './components/accounts/AccountsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { AuthPage } from './components/auth/AuthPage';
+import { AuthProvider, useAuth } from './context/AuthContext';
 
 const MainLayout: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -27,13 +29,31 @@ const MainLayout: React.FC = () => {
     hasCompletedOnboarding, 
     completeOnboarding, 
     setIsAddExpenseOpen,
-    setPendingExpensePrefill 
+    setPendingExpensePrefill,
+    isFinanceDataLoading,
+    financeDataError,
+    financeDataSaveError,
+    retryFinanceData,
   } = useFinance();
 
   const handleOpenAddExpense = () => {
     setPendingExpensePrefill(null);
     setIsAddExpenseOpen(true);
   };
+
+  if (isFinanceDataLoading) {
+    return <FullPageStatus message="Loading your private finance data…" />;
+  }
+
+  if (financeDataError) {
+    return (
+      <FullPageStatus
+        message={financeDataError}
+        actionLabel="Retry"
+        onAction={retryFinanceData}
+      />
+    );
+  }
 
   const navTabs = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -52,6 +72,11 @@ const MainLayout: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 md:pb-12">
+        {financeDataSaveError && (
+          <div role="alert" className="mb-5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+            {financeDataSaveError} Your changes may not be saved yet.
+          </div>
+        )}
         {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
         {activeTab === 'expenses' && <ExpensesView />}
         {activeTab === 'loans' && <LoansView />}
@@ -105,10 +130,58 @@ const MainLayout: React.FC = () => {
   );
 };
 
-export default function App() {
+const FullPageStatus: React.FC<{
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}> = ({ message, actionLabel, onAction }) => (
+  <main className="flex min-h-screen items-center justify-center bg-[#111312] px-5 text-stone-100">
+    <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#191b1a] p-8 text-center shadow-xl">
+      <div className="mx-auto mb-4 h-2 w-2 animate-pulse rounded-full bg-amber-200" />
+      <p className="text-sm leading-6 text-stone-300">{message}</p>
+      {actionLabel && onAction && (
+        <button
+          type="button"
+          onClick={onAction}
+          className="mt-6 rounded-xl bg-amber-200 px-5 py-2.5 text-sm font-semibold text-[#24241e] transition hover:bg-amber-100"
+        >
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  </main>
+);
+
+const AuthenticatedApp: React.FC = () => {
+  const { user, status, error, retry } = useAuth();
+
+  if (status === 'loading') {
+    return <FullPageStatus message="Checking your sign-in…" />;
+  }
+
+  if (status === 'error') {
+    return (
+      <FullPageStatus
+        message={error || 'The authentication service is unavailable.'}
+        actionLabel="Try again"
+        onAction={retry}
+      />
+    );
+  }
+
+  if (!user) return <AuthPage />;
+
   return (
-    <FinanceProvider>
+    <FinanceProvider key={user.id} userId={user.id}>
       <MainLayout />
     </FinanceProvider>
+  );
+};
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
   );
 }

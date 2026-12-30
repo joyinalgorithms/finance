@@ -4,7 +4,8 @@ export interface FundSource {
   id: string;
   name: string;
   type: FundSourceType;
-  balance: number;
+  balance: number; // Available funds for asset accounts; outstanding balance for credit cards.
+  creditLimit?: number;
   currency: string;
   accountNumber?: string;
   isPreset?: boolean;
@@ -36,6 +37,7 @@ export interface IncomePlan {
   totalIncome: number;
   allocations: BudgetAllocation[];
   updatedAt: string;
+  depositedAt?: string;
 }
 
 export type ExpenseCategory = 
@@ -63,6 +65,15 @@ export interface BNPLDetails {
   monthlyPayment: number;
   firstDueDate: string; // YYYY-MM-DD
   interestRate?: number;
+  installmentsPaid?: number;
+  payments?: BNPLPayment[];
+}
+
+export interface BNPLPayment {
+  date: string;
+  amount: number;
+  fundSourceId: string;
+  fundSourceName: string;
 }
 
 export interface BNPLAccount {
@@ -85,6 +96,7 @@ export interface Loan {
   remainingBalance: number;
   monthlyPayment: number;
   nextDueDate: string; // YYYY-MM-DD
+  dueDay?: number;
   interestRate: number; // annual percentage e.g. 6.5
   totalMonths: number;
   remainingMonths: number;
@@ -119,6 +131,7 @@ export interface Expense {
   allocationName: string;
   notes?: string;
   linkedWishlistId?: string;
+  wishlistStatusBeforePurchase?: WishlistStatus;
   bnplDetails?: BNPLDetails;
   createdAt: string;
 }

@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { getBankLogoImageUrl } from '../../data/bankAssets';
 
 interface BankLogoProps {
   id?: string;
@@ -8,13 +9,30 @@ interface BankLogoProps {
 }
 
 export const BankLogo: React.FC<BankLogoProps> = ({ id = '', name = '', className = '', size = 'md' }) => {
-  const key = (id || name).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const key = `${id} ${name}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const logoImageUrl = getBankLogoImageUrl(id, name);
+  const [logoImageFailed, setLogoImageFailed] = useState(false);
 
   const dimensions = {
     sm: 'w-6 h-6',
     md: 'w-9 h-9',
     lg: 'w-12 h-12',
   }[size];
+
+  useEffect(() => {
+    setLogoImageFailed(false);
+  }, [logoImageUrl]);
+
+  if (logoImageUrl && !logoImageFailed) {
+    return (
+      <img
+        src={logoImageUrl}
+        alt={`${name || id} logo`}
+        className={`${dimensions} shrink-0 rounded-xl bg-white object-contain p-0.5 shadow-xs ${className}`}
+        onError={() => setLogoImageFailed(true)}
+      />
+    );
+  }
 
   // 1. GCash Logo (Official Blue background with white G curved coin symbol)
   if (key.includes('gcash')) {

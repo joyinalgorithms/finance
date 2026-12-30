@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatNumber } from '../../utils/formatters';
 import { BudgetAllocation, IncomePlan, Expense, FundSource, ExpenseCategory } from '../../types/finance';
 import { CreditCard, Banknote, TrendingDown, ArrowUpRight, PieChart, Sparkles } from 'lucide-react';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 // Light color palette (Soft, modern, luminous tones)
 export const LIGHT_PALETTE = [
@@ -234,8 +235,10 @@ export const CategorySpendingDonut: React.FC<CategorySpendingDonutProps> = ({ ex
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
 
   // Group expenses by category
-  const categoryTotals = expenses.reduce((acc, curr) => {
-    acc[curr.category] = (acc[curr.category] || 0) + curr.amount;
+  const categoryTotals = expenses
+    .filter(expense => expense.category !== 'Savings & Investments')
+    .reduce((acc, curr) => {
+    acc[curr.category] = addMoney(acc[curr.category] || 0, curr.amount);
     return acc;
   }, {} as Record<string, number>);
 
@@ -243,7 +246,7 @@ export const CategorySpendingDonut: React.FC<CategorySpendingDonutProps> = ({ ex
     .map(([cat, amt]) => ({ category: cat, amount: amt }))
     .sort((a, b) => b.amount - a.amount);
 
-  const totalSpent = sortedCategories.reduce((sum, c) => sum + c.amount, 0);
+  const totalSpent = sortedCategories.reduce((sum, c) => addMoney(sum, c.amount), 0);
 
   if (totalSpent === 0) {
     return (
@@ -357,16 +360,16 @@ interface CashVsCreditProps {
 
 export const CashVsCreditBarometer: React.FC<CashVsCreditProps> = ({ expenses }) => {
   const cashAmount = expenses
-    .filter(e => e.paymentMethod === 'cash')
-    .reduce((sum, e) => sum + e.amount, 0);
+    .filter(e => e.paymentMethod === 'cash' && e.category !== 'Savings & Investments')
+    .reduce((sum, e) => addMoney(sum, e.amount), 0);
 
   const creditAmount = expenses
-    .filter(e => e.paymentMethod === 'credit')
-    .reduce((sum, e) => sum + e.amount, 0);
+    .filter(e => e.paymentMethod !== 'cash' && e.category !== 'Savings & Investments')
+    .reduce((sum, e) => addMoney(sum, e.amount), 0);
 
-  const total = cashAmount + creditAmount || 1;
-  const cashPct = Math.round((cashAmount / total) * 100);
-  const creditPct = 100 - cashPct;
+  const total = addMoney(cashAmount, creditAmount);
+  const cashPct = total > 0 ? Math.round((cashAmount / total) * 100) : 0;
+  const creditPct = total > 0 ? 100 - cashPct : 0;
 
   return (
     <div className="space-y-3">
@@ -381,7 +384,7 @@ export const CashVsCreditBarometer: React.FC<CashVsCreditProps> = ({ expenses })
 
         <div className="flex items-center gap-2">
           <CreditCard className="w-4 h-4 text-amber-500" />
-          <span className="font-medium text-zinc-800 dark:text-zinc-200">Credit Debt:</span>
+          <span className="font-medium text-zinc-800 dark:text-zinc-200">Credit / BNPL:</span>
           <span className="font-mono tabular-nums font-bold text-zinc-900 dark:text-zinc-100">
             {formatCurrency(creditAmount)} ({creditPct}%)
           </span>
@@ -421,20 +424,20 @@ export const DailySpendingVelocity: React.FC<DailyVelocityProps> = ({
 }) => {
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
 
-  // Group by day 1 to 22
-  const daysInPeriod = 22;
+  const [year, month] = currentPeriodKey.split('-').map(Number);
+  const daysInPeriod = new Date(year, month, 0).getDate();
   const dailySpends = Array.from({ length: daysInPeriod }, (_, i) => {
     const day = i + 1;
     const dayStr = day < 10 ? `0${day}` : `${day}`;
     const dateKey = `${currentPeriodKey}-${dayStr}`;
     const amount = expenses
-      .filter(e => e.date === dateKey)
-      .reduce((sum, e) => sum + e.amount, 0);
+      .filter(e => e.date === dateKey && e.category !== 'Savings & Investments')
+      .reduce((sum, e) => addMoney(sum, e.amount), 0);
 
     return { day, dateKey, amount };
   });
 
-  const maxDaily = Math.max(...dailySpends.map(d => d.amount), 5000);
+  const maxDaily = Math.max(...dailySpends.map(d => d.amount), 1);
 
   return (
     <div className="space-y-2">
@@ -443,7 +446,10 @@ export const DailySpendingVelocity: React.FC<DailyVelocityProps> = ({
         <span className="font-mono text-[11px]">Max Spike: {formatCurrency(maxDaily)}</span>
       </div>
 
-      <div className="h-28 grid grid-cols-11 sm:grid-cols-22 gap-1 items-end pt-4 pb-1 border-b border-zinc-200 dark:border-zinc-800">
+      <div
+        className="h-28 grid gap-1 items-end pt-4 pb-1 border-b border-zinc-200 dark:border-zinc-800"
+        style={{ gridTemplateColumns: `repeat(${daysInPeriod}, minmax(0, 1fr))` }}
+      >
         {dailySpends.map((d) => {
           const heightPct = Math.min(100, Math.max(4, (d.amount / maxDaily) * 100));
           const isSpike = d.amount > 3500;
@@ -458,7 +464,7 @@ export const DailySpendingVelocity: React.FC<DailyVelocityProps> = ({
             >
               {isHovered && d.amount > 0 && (
                 <div className="absolute -top-10 z-20 px-2 py-1 bg-zinc-900 text-white text-[10px] font-mono rounded shadow-lg whitespace-nowrap pointer-events-none">
-                  Oct {d.day}: {formatCurrency(d.amount)}
+                  {formatDate(d.dateKey)}: {formatCurrency(d.amount)}
                 </div>
               )}
 
@@ -538,7 +544,7 @@ export const AllocationBreakdownChart: React.FC<AllocationBreakdownChartProps> =
             ? Math.min(100, Math.round((alloc.spentAmount / alloc.targetAmount) * 100))
             : 0;
           const isOver = alloc.spentAmount > alloc.targetAmount;
-          const remaining = alloc.targetAmount - alloc.spentAmount;
+          const remaining = roundMoney(alloc.targetAmount - alloc.spentAmount);
 
           return (
             <div
@@ -602,27 +608,30 @@ interface AnnualHistoricalChartProps {
 export const AnnualHistoricalChart: React.FC<AnnualHistoricalChartProps> = ({ incomePlans }) => {
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
 
-  const sortedPlans = [...incomePlans].sort((a, b) => a.periodKey.localeCompare(b.periodKey));
+  const sortedPlans = [...incomePlans]
+    .sort((a, b) => a.periodKey.localeCompare(b.periodKey))
+    .slice(-12);
   if (sortedPlans.length === 0) return null;
 
-  const maxIncome = Math.max(...sortedPlans.map(p => p.totalIncome)) * 1.15 || 80000;
+  const maxIncome = Math.max(
+    ...sortedPlans.map(plan => addMoney(plan.salary, plan.additionalIncome)),
+    1,
+  ) * 1.15;
+  const legendAllocations = sortedPlans[sortedPlans.length - 1].allocations || [];
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between text-xs">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#FB923C]" />
-            <span className="text-zinc-600 dark:text-zinc-400">Family (30%)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#38BDF8]" />
-            <span className="text-zinc-600 dark:text-zinc-400">Emergency (20%)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#A78BFA]" />
-            <span className="text-zinc-600 dark:text-zinc-400">Goals & Living (50%)</span>
-          </div>
+        <div className="flex flex-wrap items-center gap-4">
+          {legendAllocations.map((allocation, index) => (
+            <div key={allocation.id} className="flex items-center gap-1.5">
+              <span
+                className="w-2.5 h-2.5 rounded-xs"
+                style={{ backgroundColor: allocation.color || LIGHT_PALETTE[index % LIGHT_PALETTE.length] }}
+              />
+              <span className="text-zinc-600 dark:text-zinc-400">{allocation.name}</span>
+            </div>
+          ))}
         </div>
         <div className="text-zinc-500 text-[11px]">
           Annual Overview
@@ -630,9 +639,10 @@ export const AnnualHistoricalChart: React.FC<AnnualHistoricalChartProps> = ({ in
       </div>
 
       {/* Bar Chart Container */}
-      <div className="grid grid-cols-5 sm:grid-cols-10 gap-2 items-end h-48 pt-6 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+      <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-48 pt-6 pb-2 border-b border-zinc-200 dark:border-zinc-800">
         {sortedPlans.map(plan => {
-          const heightPct = (plan.totalIncome / maxIncome) * 100;
+          const planIncome = addMoney(plan.salary, plan.additionalIncome);
+          const heightPct = Math.min(100, (planIncome / maxIncome) * 100);
           const monthShort = plan.periodLabel.split(' ')[0].substring(0, 3);
           const isHovered = hoveredMonth === plan.periodKey;
 
@@ -646,25 +656,33 @@ export const AnnualHistoricalChart: React.FC<AnnualHistoricalChartProps> = ({ in
               {isHovered && (
                 <div className="absolute -top-16 z-20 px-2.5 py-1.5 bg-zinc-900 text-white text-[11px] rounded-lg shadow-xl whitespace-nowrap pointer-events-none">
                   <div className="font-semibold">{plan.periodLabel}</div>
-                  <div className="font-mono tabular-nums text-zinc-300">
-                    Income: {formatCurrency(plan.totalIncome)}
-                  </div>
+                  <div className="font-mono tabular-nums text-zinc-300">Income: {formatCurrency(planIncome)}</div>
+                  {(plan.allocations || []).map((allocation, index) => (
+                    <div key={allocation.id} className="font-mono tabular-nums text-zinc-300">
+                      {allocation.name}: {formatCurrency(allocation.targetAmount)}
+                      <span className="text-zinc-400"> ({allocation.percentage}%)</span>
+                    </div>
+                  ))}
                 </div>
               )}
 
-              {/* Stacked Bar with Light Luminous Colors */}
               <div
                 style={{ height: `${heightPct}%` }}
                 className={`w-full max-w-[28px] rounded-t-md overflow-hidden flex flex-col justify-end transition-all ${
                   isHovered ? 'scale-105 opacity-100 ring-2 ring-zinc-400' : 'opacity-90'
                 }`}
               >
-                {/* 50% Short Term Goals (Lavender) */}
-                <div style={{ height: '50%' }} className="w-full bg-[#A78BFA]" />
-                {/* 20% Emergency Fund (Sky Blue) */}
-                <div style={{ height: '20%' }} className="w-full bg-[#38BDF8]" />
-                {/* 30% Family Contribution (Soft Coral) */}
-                <div style={{ height: '30%' }} className="w-full bg-[#FB923C]" />
+                {(plan.allocations || []).map((allocation, index) => (
+                  <div
+                    key={allocation.id}
+                    style={{
+                      height: `${Math.max(0, allocation.percentage)}%`,
+                      backgroundColor: allocation.color || LIGHT_PALETTE[index % LIGHT_PALETTE.length],
+                    }}
+                    className="w-full"
+                    title={`${allocation.name}: ${allocation.percentage}%`}
+                  />
+                ))}
               </div>
 
               <span className={`text-[10px] mt-2 font-mono transition-colors ${
@@ -724,12 +742,14 @@ export const MonthlyOverviewGroupedChart: React.FC<MonthlyOverviewGroupedChartPr
       {/* Grouped Bars Container */}
       <div className="h-44 pt-6 pb-2 border-b border-zinc-200 dark:border-zinc-800 flex items-end justify-around">
         {displayPlans.map((plan, idx) => {
-          const monthExpenses = expenses
-            .filter(e => e.date.startsWith(plan.periodKey))
-            .reduce((sum, e) => sum + e.amount, 0);
-          
-          const monthSaved = Math.max(0, plan.totalIncome - monthExpenses);
-          const monthIncome = plan.totalIncome;
+          const periodExpenses = expenses.filter(e => e.date.startsWith(plan.periodKey));
+          const monthExpenses = periodExpenses
+            .filter(expense => expense.category !== 'Savings & Investments')
+            .reduce((sum, expense) => addMoney(sum, expense.amount), 0);
+          const monthSaved = periodExpenses
+            .filter(expense => expense.category === 'Savings & Investments')
+            .reduce((sum, expense) => addMoney(sum, expense.amount), 0);
+          const monthIncome = addMoney(plan.salary, plan.additionalIncome);
 
           const incomeH = Math.min(100, (monthIncome / maxVal) * 100);
           const expH = Math.min(100, (monthExpenses / maxVal) * 100);
@@ -807,10 +827,10 @@ export const SavingsGrowthChart: React.FC<SavingsGrowthChartProps> = ({ incomePl
   const dataPoints = [...incomePlans]
     .sort((a, b) => a.periodKey.localeCompare(b.periodKey))
     .map(plan => {
-      const monthExpenses = expenses
-        .filter(expense => expense.date.startsWith(plan.periodKey))
-        .reduce((sum, expense) => sum + expense.amount, 0);
-      runningSavings += Math.max(0, plan.totalIncome - monthExpenses);
+      const monthSaved = expenses
+        .filter(expense => expense.date.startsWith(plan.periodKey) && expense.category === 'Savings & Investments')
+        .reduce((sum, expense) => addMoney(sum, expense.amount), 0);
+      runningSavings = addMoney(runningSavings, monthSaved);
       return {
         periodKey: plan.periodKey,
         label: plan.periodLabel.split(' ')[0].substring(0, 3),

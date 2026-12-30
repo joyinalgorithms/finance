@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Expense } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
+import { addMoney } from '../../utils/financeMath';
 
 interface SpendingInsightsWidgetProps {
   expenses: Expense[];
@@ -17,14 +18,14 @@ export const SpendingInsightsWidget: React.FC<SpendingInsightsWidgetProps> = ({ 
       };
     }
 
-    const totalPeriodSpent = expenses.reduce((sum, e) => sum + e.amount, 0);
+    const totalPeriodSpent = expenses.reduce((sum, e) => addMoney(sum, e.amount), 0);
 
     // 1. Biggest category
     const catMap = new Map<string, number>();
     expenses.forEach((e) => {
       // Clean display name (e.g., 'Health & Wellness' -> 'Health')
       const catName = e.category === 'Health & Wellness' ? 'Health' : e.category;
-      catMap.set(catName, (catMap.get(catName) || 0) + e.amount);
+      catMap.set(catName, addMoney(catMap.get(catName) || 0, e.amount));
     });
 
     let topCatName = 'Health';
@@ -48,7 +49,7 @@ export const SpendingInsightsWidget: React.FC<SpendingInsightsWidgetProps> = ({ 
     expenses.forEach((e) => {
       const d = new Date(e.date + 'T12:00:00Z');
       const dayName = days[d.getUTCDay()];
-      dayMap.set(dayName, (dayMap.get(dayName) || 0) + e.amount);
+      dayMap.set(dayName, addMoney(dayMap.get(dayName) || 0, e.amount));
     });
 
     let topDayName = 'Wednesday';

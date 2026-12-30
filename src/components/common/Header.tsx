@@ -1,6 +1,7 @@
-import React from 'react';
-import { Plus, Sun, Moon } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plus, Sun, Moon, LogOut } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { useAuth } from '../../context/AuthContext';
 
 interface HeaderProps {
   activeTab: string;
@@ -8,11 +9,23 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
-  const { theme, toggleTheme, setIsAddExpenseOpen, setPendingExpensePrefill } = useFinance();
+  const { theme, toggleTheme, setIsAddExpenseOpen, setPendingExpensePrefill, flushFinanceData } = useFinance();
+  const { user, logout } = useAuth();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const handleOpenAddExpense = () => {
     setPendingExpensePrefill(null);
     setIsAddExpenseOpen(true);
+  };
+
+  const handleSignOut = async () => {
+    setSignOutError(null);
+    try {
+      await flushFinanceData();
+      await logout();
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : 'Unable to sign out.');
+    }
   };
 
   const navItems = [
@@ -66,6 +79,23 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
 
         {/* Zone 3: Quick Action & Theme Switch */}
         <div className="flex items-center gap-3 shrink-0">
+          {signOutError && (
+            <span role="alert" className="max-w-36 text-[10px] leading-4 text-rose-600 dark:text-rose-300">
+              {signOutError}
+            </span>
+          )}
+          <div className="hidden max-w-32 truncate text-right text-xs text-stone-500 lg:block" title={user?.email}>
+            {user?.firstName}
+          </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            aria-label="Sign out"
+            title={signOutError || 'Sign out'}
+            className="rounded-lg p-2 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
           <button
             onClick={toggleTheme}
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}

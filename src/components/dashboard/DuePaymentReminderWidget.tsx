@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Calendar, CheckCircle2, ChevronRight, Clock, AlertCircle } from 'lucide-react';
 import { UpcomingDueItem } from '../../types/finance';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { addMoney } from '../../utils/financeMath';
 
 interface DuePaymentReminderWidgetProps {
   dues?: UpcomingDueItem[];
@@ -13,8 +14,8 @@ export const DuePaymentReminderWidget: React.FC<DuePaymentReminderWidgetProps> =
   onNavigate,
 }) => {
   // Filter for next 14 days
-  const next14DaysDues = dues.filter((d) => !d.isPaid && d.daysLeft >= 0 && d.daysLeft <= 14);
-  const totalDueNext14d = next14DaysDues.reduce((sum, d) => sum + d.amount, 0);
+  const next14DaysDues = dues.filter((d) => !d.isPaid && d.daysLeft <= 14);
+  const totalDueNext14d = next14DaysDues.reduce((sum, d) => addMoney(sum, d.amount), 0);
 
   return (
     <div className="p-6 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-4 transition-all">
@@ -24,12 +25,12 @@ export const DuePaymentReminderWidget: React.FC<DuePaymentReminderWidgetProps> =
             <span>Due Payment Reminder</span>
           </h3>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Overdue and upcoming items across debt, credit, and lent
+            Overdue and upcoming loan and BNPL installments
           </p>
         </div>
 
         <div className="text-right">
-          <span className="text-[11px] text-zinc-400 block font-medium">14-Day Total</span>
+          <span className="text-[11px] text-zinc-400 block font-medium">Overdue + 14 Days</span>
           <span className="text-sm font-mono font-bold text-zinc-900 dark:text-zinc-100">
             14d {formatCurrency(totalDueNext14d)}
           </span>
@@ -47,8 +48,8 @@ export const DuePaymentReminderWidget: React.FC<DuePaymentReminderWidgetProps> =
             </span>
             <span>
               {dues.length === 0
-                ? 'Add loans or BNPL accounts to track upcoming payments.'
-                : 'No overdue loans or upcoming credit cut-offs in the next 14 days.'}
+                ? 'Add loans or BNPL purchases to track upcoming payments.'
+                : 'No overdue or upcoming payments within the next 14 days.'}
             </span>
           </div>
         </div>
@@ -72,8 +73,12 @@ export const DuePaymentReminderWidget: React.FC<DuePaymentReminderWidgetProps> =
                 <div className="font-mono font-bold text-zinc-900 dark:text-zinc-100">
                   {formatCurrency(item.amount)}
                 </div>
-                <span className="text-[10px] font-semibold text-amber-500">
-                  in {item.daysLeft} days
+                <span className={`text-[10px] font-semibold ${item.daysLeft < 0 ? 'text-rose-500' : 'text-amber-500'}`}>
+                  {item.daysLeft < 0
+                    ? `overdue by ${Math.abs(item.daysLeft)} days`
+                    : item.daysLeft === 0
+                    ? 'due today'
+                    : `in ${item.daysLeft} days`}
                 </span>
               </div>
             </div>

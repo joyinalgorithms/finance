@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Percent, 
   DollarSign, 
@@ -25,6 +25,7 @@ import { DEFAULT_ALLOCATION_TEMPLATES } from '../../data/mockData';
 import { formatCurrency, formatMonth } from '../../utils/formatters';
 import { AnnualHistoricalChart } from '../dashboard/Charts';
 import { BankLogo } from '../common/BankLogos';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 export const IncomePlanningView: React.FC = () => {
   const {
@@ -36,12 +37,14 @@ export const IncomePlanningView: React.FC = () => {
     fundSources,
     updateFundSourceBalance,
   } = useFinance();
+  const assetFundSources = fundSources.filter(source => source.type !== 'credit_card');
 
   const [salaryStr, setSalaryStr] = useState(String(currentIncomePlan.salary));
   const [additionalStr, setAdditionalStr] = useState(String(currentIncomePlan.additionalIncome || 0));
   const [allocations, setAllocations] = useState<BudgetAllocation[]>(currentIncomePlan.allocations);
   const [hasSaved, setHasSaved] = useState(false);
   const [activeTemplateIdx, setActiveTemplateIdx] = useState<number | null>(null);
+  const [planError, setPlanError] = useState('');
 
   // Deposit confirmation modal
   const [showDepositSuccess, setShowDepositSuccess] = useState(false);
@@ -52,6 +55,8 @@ export const IncomePlanningView: React.FC = () => {
     depositAmount: number;
     newBalance: number;
   }[]>([]);
+  const [depositError, setDepositError] = useState('');
+  const depositInProgress = useRef(false);
 
   // Sync when active plan changes
   useEffect(() => {
@@ -61,15 +66,19 @@ export const IncomePlanningView: React.FC = () => {
     setHasSaved(false);
   }, [currentIncomePlan]);
 
-  const totalIncome = (parseFloat(salaryStr) || 0) + (parseFloat(additionalStr) || 0);
+  useEffect(() => {
+    depositInProgress.current = false;
+  }, [currentPeriodKey]);
+
+  const totalIncome = addMoney(parseFloat(salaryStr) || 0, parseFloat(additionalStr) || 0);
 
   // Bi-directional computation helpers
   const handlePercentageChange = (id: string, newPctStr: string) => {
-    const pct = parseFloat(newPctStr) || 0;
+    const pct = Math.max(0, Math.min(100, parseFloat(newPctStr) || 0));
     setAllocations(prev =>
       prev.map(item => {
         if (item.id === id) {
-          const computedAmount = Math.round((pct / 100) * totalIncome);
+          const computedAmount = roundMoney((pct / 100) * totalIncome);
           return {
             ...item,
             percentage: pct,
@@ -83,7 +92,7 @@ export const IncomePlanningView: React.FC = () => {
   };
 
   const handleAmountChange = (id: string, newAmtStr: string) => {
-    const amt = parseFloat(newAmtStr) || 0;
+    const amt = Math.max(0, roundMoney(parseFloat(newAmtStr) || 0));
     setAllocations(prev =>
       prev.map(item => {
         if (item.id === id) {
@@ -91,7 +100,7 @@ export const IncomePlanningView: React.FC = () => {
           return {
             ...item,
             percentage: computedPct,
-            targetAmount: amt,
+            targetAmount: roundMoney(amt),
           };
         }
         return item;
@@ -101,7 +110,11 @@ export const IncomePlanningView: React.FC = () => {
   };
 
   const handleAssignFundSource = (allocId: string, sourceId: string) => {
-    const selectedSource = fundSources.find(f => f.id === sourceId);
+    const selectedSource = assetFundSources.find(f => f.id === sourceId);
+    if (sourceId && !selectedSource) {
+      setPlanError('Income allocations can only be deposited into cash, bank, or e-wallet accounts.');
+      return;
+    }
     setAllocations(prev =>
       prev.map(item => {
         if (item.id === allocId) {
@@ -125,7 +138,7 @@ export const IncomePlanningView: React.FC = () => {
       .reduce((sum, a) => sum + (a.percentage || 0), 0);
     
     const remainingPct = Math.max(0, parseFloat((100 - otherPercentages).toFixed(1)));
-    const remainingAmt = Math.round((remainingPct / 100) * totalIncome);
+    const remainingAmt = roundMoney((remainingPct / 100) * totalIncome);
 
     setAllocations(prev =>
       prev.map(item => {
@@ -145,10 +158,12 @@ export const IncomePlanningView: React.FC = () => {
   const handleAddEnvelope = () => {
     const otherPercentages = allocations.reduce((sum, a) => sum + (a.percentage || 0), 0);
     const suggestedPct = Math.max(0, 100 - otherPercentages);
-    const suggestedAmt = Math.round((suggestedPct / 100) * totalIncome);
+    const suggestedAmt = roundMoney((suggestedPct / 100) * totalIncome);
 
     const colors = ['#FB923C', '#38BDF8', '#A78BFA', '#4ADE80', '#FACC15', '#FB7185'];
-    const defaultSource = fundSources[allocations.length % fundSources.length];
+    const defaultSource = assetFundSources.length > 0
+      ? assetFundSources[allocations.length % assetFundSources.length]
+      : undefined;
 
     const newAlloc: BudgetAllocation = {
       id: `alloc_${Date.now()}`,
@@ -168,48 +183,66 @@ export const IncomePlanningView: React.FC = () => {
 
   const handleRemoveEnvelope = (id: string) => {
     if (allocations.length <= 1) return;
+    const allocation = allocations.find(item => item.id === id);
+    if (allocation && allocation.spentAmount > 0) {
+      setPlanError('This allocation has recorded expenses and cannot be removed. Keep it at 0% to retain its history.');
+      return;
+    }
     setAllocations(prev => prev.filter(a => a.id !== id));
+    setPlanError('');
     setHasSaved(false);
   };
 
   const handleApplyTemplate = (template: typeof DEFAULT_ALLOCATION_TEMPLATES[0], index: number) => {
     setActiveTemplateIdx(index);
+    const retainedIds = new Set<string>();
     const updated: BudgetAllocation[] = template.allocations.map((t, idx) => {
-      const assignedSource = fundSources[idx % fundSources.length];
+      const assignedSource = assetFundSources.length > 0
+        ? assetFundSources[idx % assetFundSources.length]
+        : undefined;
+      const existing = allocations.find(allocation => allocation.name === t.name);
+      const existingSource = assetFundSources.find(source => source.id === existing?.assignedFundSourceId);
+      if (existing) retainedIds.add(existing.id);
       return {
-        id: `alloc_tpl_${idx}_${Date.now()}`,
+        id: existing?.id || `alloc_tpl_${idx}_${Date.now()}`,
         name: t.name,
         percentage: t.percentage,
-        targetAmount: Math.round((t.percentage / 100) * totalIncome),
-        spentAmount: 0,
+        targetAmount: roundMoney((t.percentage / 100) * totalIncome),
+        spentAmount: existing?.spentAmount || 0,
         color: t.color,
         description: template.description,
-        assignedFundSourceId: assignedSource?.id,
-        assignedFundSourceName: assignedSource?.name,
-        rolloverAmount: assignedSource?.balance || 0,
+        assignedFundSourceId: existingSource?.id || assignedSource?.id,
+        assignedFundSourceName: existingSource?.name || assignedSource?.name,
+        rolloverAmount: existing?.rolloverAmount ?? assignedSource?.balance ?? 0,
       };
     });
-    setAllocations(updated);
+    const historicalAllocations = allocations
+      .filter(allocation => allocation.spentAmount > 0 && !retainedIds.has(allocation.id))
+      .map(allocation => ({ ...allocation, percentage: 0, targetAmount: 0 }));
+    setAllocations([...updated, ...historicalAllocations]);
+    setPlanError('');
     setHasSaved(false);
   };
 
   const totalPercentage = parseFloat(
     allocations.reduce((sum, a) => sum + (a.percentage || 0), 0).toFixed(1)
   );
-  const totalAllocatedAmount = allocations.reduce((sum, a) => sum + (a.targetAmount || 0), 0);
+  const totalAllocatedAmount = allocations.reduce((sum, a) => addMoney(sum, a.targetAmount || 0), 0);
   const unallocatedPercentage = parseFloat((100 - totalPercentage).toFixed(1));
-  const unallocatedAmount = totalIncome - totalAllocatedAmount;
+  const unallocatedAmount = roundMoney(totalIncome - totalAllocatedAmount);
 
-  // Save Plan Only
-  const handleSavePlan = () => {
-    const updatedPlan: IncomePlan = {
+  const buildUpdatedPlan = (): IncomePlan => ({
       ...currentIncomePlan,
-      salary: parseFloat(salaryStr) || 0,
-      additionalIncome: parseFloat(additionalStr) || 0,
+      salary: roundMoney(parseFloat(salaryStr) || 0),
+      additionalIncome: roundMoney(parseFloat(additionalStr) || 0),
       totalIncome,
       allocations,
       updatedAt: new Date().toISOString(),
-    };
+    });
+
+  // Save Plan Only
+  const handleSavePlan = () => {
+    const updatedPlan = buildUpdatedPlan();
     saveIncomePlan(updatedPlan);
     setHasSaved(true);
     setTimeout(() => setHasSaved(false), 2500);
@@ -217,32 +250,71 @@ export const IncomePlanningView: React.FC = () => {
 
   // Save Plan AND Deposit New Income into each assigned Fund Source (Adding onto existing rollover money!)
   const handleDepositToFundSources = () => {
-    // 1. First save the plan
-    handleSavePlan();
+    if (depositInProgress.current) return;
+    if (currentIncomePlan.depositedAt) {
+      setDepositError('This period’s income has already been deposited.');
+      return;
+    }
+    if (totalPercentage !== 100 || totalAllocatedAmount > totalIncome) {
+      setDepositError('Balance the plan to 100% without allocating more than the period income before depositing.');
+      return;
+    }
 
-    // 2. Compute deposits per fund source
-    const summaryList: typeof depositSummary = [];
-
-    allocations.forEach(alloc => {
-      if (!alloc.assignedFundSourceId) return;
-      const targetSource = fundSources.find(f => f.id === alloc.assignedFundSourceId);
-      if (targetSource && alloc.targetAmount > 0) {
-        const oldBal = targetSource.balance;
-        const newBal = oldBal + alloc.targetAmount;
-
-        // Update fund source balance in state & storage
-        updateFundSourceBalance(targetSource.id, newBal);
-
-        summaryList.push({
-          sourceName: targetSource.name,
-          sourceId: targetSource.id,
-          oldBalance: oldBal,
-          depositAmount: alloc.targetAmount,
-          newBalance: newBal,
-        });
+    const depositsBySource = new Map<string, number>();
+    for (const allocation of allocations) {
+      const amount = roundMoney(allocation.targetAmount);
+      if (!Number.isFinite(amount) || amount < 0) {
+        setDepositError('Every allocation must have a valid, non-negative amount.');
+        return;
       }
+      if (amount === 0) continue;
+      if (!allocation.assignedFundSourceId || !assetFundSources.some(source => source.id === allocation.assignedFundSourceId)) {
+        setDepositError(`Assign “${allocation.name}” to an available account before depositing.`);
+        return;
+      }
+      depositsBySource.set(
+        allocation.assignedFundSourceId,
+        addMoney(depositsBySource.get(allocation.assignedFundSourceId) || 0, amount),
+      );
+    }
+
+    if (depositsBySource.size === 0) {
+      setDepositError('There are no allocated amounts to deposit.');
+      return;
+    }
+
+    const summaryList: typeof depositSummary = [];
+    for (const [sourceId, depositAmount] of depositsBySource) {
+      const targetSource = assetFundSources.find(source => source.id === sourceId);
+      if (!targetSource) {
+        setDepositError('An assigned account is no longer available. Review the account assignments.');
+        return;
+      }
+      const oldBalance = roundMoney(targetSource.balance);
+      const newBalance = addMoney(oldBalance, depositAmount);
+      if (!Number.isFinite(oldBalance) || oldBalance < 0 || !Number.isFinite(newBalance)) {
+        setDepositError(`The balance for ${targetSource.name} is invalid. Correct it before depositing.`);
+        return;
+      }
+      summaryList.push({
+        sourceName: targetSource.name,
+        sourceId,
+        oldBalance,
+        depositAmount,
+        newBalance,
+      });
+    }
+
+    depositInProgress.current = true;
+    for (const item of summaryList) {
+      updateFundSourceBalance(item.sourceId, item.newBalance);
+    }
+    saveIncomePlan({
+      ...buildUpdatedPlan(),
+      depositedAt: new Date().toISOString(),
     });
 
+    setDepositError('');
     setDepositSummary(summaryList);
     setShowDepositSuccess(true);
   };
@@ -406,9 +478,14 @@ export const IncomePlanningView: React.FC = () => {
         </div>
 
         {/* Allocation Cards List */}
+        {planError && (
+          <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+            {planError}
+          </p>
+        )}
         <div className="space-y-4">
           {allocations.map((alloc) => {
-            const currentAssignedSource = fundSources.find(f => f.id === alloc.assignedFundSourceId) || fundSources[0];
+            const currentAssignedSource = assetFundSources.find(f => f.id === alloc.assignedFundSourceId) || assetFundSources[0];
             const currentAccountBalance = currentAssignedSource?.balance || 0;
             const projectedNewBalance = currentAccountBalance + (alloc.targetAmount || 0);
 
@@ -495,15 +572,18 @@ export const IncomePlanningView: React.FC = () => {
                     </span>
                     <div className="flex-1 relative">
                       <select
-                        value={alloc.assignedFundSourceId || currentAssignedSource?.id || ''}
+                        value={currentAssignedSource?.id || ''}
                         onChange={e => handleAssignFundSource(alloc.id, e.target.value)}
                         className="w-full pl-2.5 pr-8 py-1.5 text-xs font-medium bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
                       >
-                        {fundSources.map(fs => (
+                        {assetFundSources.map(fs => (
                           <option key={fs.id} value={fs.id}>
                             {fs.name} ({formatCurrency(fs.balance)} current)
                           </option>
                         ))}
+                        {assetFundSources.length === 0 && (
+                          <option value="">Add a cash, bank, or e-wallet account first</option>
+                        )}
                       </select>
                     </div>
                   </div>
@@ -538,6 +618,17 @@ export const IncomePlanningView: React.FC = () => {
         </div>
 
         {/* Real-time Allocation Balance Status Bar */}
+        {depositError && (
+          <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+            {depositError}
+          </p>
+        )}
+        {currentIncomePlan.depositedAt && (
+          <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300">
+            This period’s income was deposited on {new Date(currentIncomePlan.depositedAt).toLocaleDateString()}.
+            Editing this plan will not deposit the income a second time.
+          </p>
+        )}
         <div className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
           totalPercentage === 100
             ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
@@ -582,10 +673,11 @@ export const IncomePlanningView: React.FC = () => {
             <button
               type="button"
               onClick={handleDepositToFundSources}
+              disabled={Boolean(currentIncomePlan.depositedAt)}
               className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-100 rounded-lg transition-colors shadow-xs"
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
-              <span>Deposit to Accounts</span>
+              <span>{currentIncomePlan.depositedAt ? 'Income Already Deposited' : 'Deposit to Accounts'}</span>
             </button>
           </div>
         </div>
@@ -651,7 +743,7 @@ export const IncomePlanningView: React.FC = () => {
       <div className="p-6 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Historical Allocation Trends (2026)
+            Historical Allocation Trends
           </h3>
           <p className="text-xs text-zinc-500">
             Annual overview of your income planning and allocation proportions per month
@@ -678,7 +770,7 @@ export const IncomePlanningView: React.FC = () => {
                     {plan.periodLabel}
                   </div>
                   <div className="text-[11px] text-zinc-400 font-mono">
-                    Income: {formatCurrency(plan.totalIncome)} · {plan.allocations.length} Envelopes
+                    Income: {formatCurrency(addMoney(plan.salary, plan.additionalIncome))} · {plan.allocations.length} Envelopes
                   </div>
                 </div>
 

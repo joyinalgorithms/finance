@@ -38,6 +38,7 @@ import { RemainingBudgetsWidget } from './RemainingBudgetsWidget';
 import { BudgetVsUsedWidget } from './BudgetVsUsedWidget';
 import { BankLogo } from '../common/BankLogos';
 import { BudgetAllocation } from '../../types/finance';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 interface DashboardViewProps {
   onNavigate: (tab: string) => void;
@@ -52,6 +53,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     totalNetWorth,
     totalPeriodIncome,
     totalPeriodExpenses,
+    totalPeriodSaved,
     totalPeriodRemaining,
     savingsRate,
     setIsAddExpenseOpen,
@@ -60,9 +62,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     setPendingExpensePrefill,
     desiredEmergencyFundTarget,
     setDesiredEmergencyFundTarget,
+    emergencyFundSourceId,
     creditLiabilities,
     debtLiabilities,
     lentAmount,
+    totalOutstandingLoans,
+    totalBNPLUsed,
+    totalCreditCardBalance,
     upcomingDues,
   } = useFinance();
 
@@ -70,15 +76,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const currentPeriodExpenses = useMemo(() => {
     return expenses.filter(e => e.date.startsWith(currentPeriodKey));
   }, [expenses, currentPeriodKey]);
+  const currentPeriodSpendingExpenses = useMemo(
+    () => currentPeriodExpenses.filter(expense => expense.category !== 'Savings & Investments'),
+    [currentPeriodExpenses],
+  );
 
   // Emergency Fund calculation based on emergency fund source (MariBank)
-  const emergencySource = fundSources.find(
-    s => s.id === 'maribank' || s.name.toLowerCase().includes('emergency')
-  ) || fundSources[0];
+  const assetFundSources = fundSources.filter(source => source.type !== 'credit_card');
+  const emergencySource = assetFundSources.find(source => source.id === emergencyFundSourceId)
+    || assetFundSources.find(
+      source => source.id === 'maribank' || source.name.toLowerCase().includes('emergency'),
+    );
 
   const emergencyBalance = emergencySource ? emergencySource.balance : 0;
-  const avgMonthlyExpenses = currentPeriodExpenses.reduce((sum, expense) => sum + expense.amount, 0);
-  const appTarget = avgMonthlyExpenses * 6;
+  const avgMonthlyExpenses = useMemo(() => {
+    const [year, month] = currentPeriodKey.split('-').map(Number);
+    let sixMonthTotal = 0;
+    for (let offset = 0; offset < 6; offset += 1) {
+      const period = new Date(year, month - 1 - offset, 1);
+      const monthKey = `${period.getFullYear()}-${String(period.getMonth() + 1).padStart(2, '0')}`;
+      const monthExpenses = expenses
+        .filter(expense => expense.date.startsWith(monthKey) && expense.category !== 'Savings & Investments')
+        .reduce((sum, expense) => addMoney(sum, expense.amount), 0);
+      sixMonthTotal = addMoney(sixMonthTotal, monthExpenses);
+    }
+    return roundMoney(sixMonthTotal / 6);
+  }, [expenses, currentPeriodKey]);
+  const appTarget = roundMoney(avgMonthlyExpenses * 6);
   const monthsCoverage = avgMonthlyExpenses > 0
     ? parseFloat((emergencyBalance / avgMonthlyExpenses).toFixed(1))
     : 0;
@@ -88,15 +112,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     ? Math.round((totalPeriodExpenses / totalPeriodIncome) * 100)
     : 0;
 
-  // Financial Score calculation (0-100)
-  // adherence (up to 40), savings rate (up to 30), emergency coverage (up to 30)
+  const budgetTotals = currentIncomePlan.allocations.reduce(
+    (totals, allocation) => ({
+      target: addMoney(totals.target, allocation.targetAmount),
+      overage: addMoney(
+        totals.overage,
+        Math.max(0, roundMoney(allocation.spentAmount - allocation.targetAmount)),
+      ),
+    }),
+    { target: 0, overage: 0 },
+  );
+  const budgetAdherence = budgetTotals.target > 0
+    ? Math.max(0, Math.min(100, Math.round((1 - budgetTotals.overage / budgetTotals.target) * 100)))
+    : 0;
+
+  // Financial Score calculation (0-100): budget adherence (40), savings rate (30), emergency coverage (30).
   const financialScore = useMemo(() => {
-    if (totalPeriodIncome === 0 && totalPeriodExpenses === 0) return 0;
-    const adherenceScore = Math.min(40, (1 - Math.min(1, totalPeriodExpenses / (totalPeriodIncome || 1))) * 40 + 20);
-    const savingsScore = Math.min(30, (savingsRate / 20) * 30);
-    const coverageScore = Math.min(30, (monthsCoverage / 6) * 30);
-    return Math.round(adherenceScore + savingsScore + coverageScore);
-  }, [totalPeriodExpenses, totalPeriodIncome, savingsRate, monthsCoverage]);
+    if (totalPeriodIncome === 0 && totalPeriodExpenses === 0 && totalPeriodSaved === 0) return 0;
+    const adherenceScore = (budgetAdherence / 100) * 40;
+    const savingsScore = Math.max(0, Math.min(30, (savingsRate / 20) * 30));
+    const coverageScore = Math.max(0, Math.min(30, (monthsCoverage / 6) * 30));
+    return Math.max(0, Math.min(100, Math.round(adherenceScore + savingsScore + coverageScore)));
+  }, [budgetAdherence, totalPeriodExpenses, totalPeriodIncome, totalPeriodSaved, savingsRate, monthsCoverage]);
 
   // Handler for quick log from remaining budgets widget
   const handleAddExpenseFromAllocation = (alloc: BudgetAllocation) => {
@@ -207,7 +244,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             <PiggyBank className="w-4 h-4 text-sky-500" />
           </div>
           <div className="text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-            {formatCurrency(0)}
+            {formatCurrency(totalPeriodSaved)}
           </div>
           <div className="text-xs text-zinc-500">
             {savingsRate}% savings rate
@@ -234,10 +271,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         <div className="lg:col-span-5">
           <FinancialScoreWidget
             score={financialScore}
-            hasData={totalPeriodIncome > 0 || totalPeriodExpenses > 0}
+            hasData={totalPeriodIncome > 0 || totalPeriodExpenses > 0 || totalPeriodSaved > 0}
             savingsRate={savingsRate}
             spendingRate={spendingRatePct}
-            budgetAdherence={100}
+            budgetAdherence={budgetAdherence}
           />
         </div>
 
@@ -257,14 +294,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6">
           <SpendingInsightsWidget
-            expenses={currentPeriodExpenses}
+            expenses={currentPeriodSpendingExpenses}
           />
         </div>
 
         <div className="lg:col-span-6">
           <DebtCreditLentWidget
-            debt={debtLiabilities}
-            credit={creditLiabilities}
+            debt={addMoney(debtLiabilities, totalOutstandingLoans)}
+            credit={addMoney(creditLiabilities, totalBNPLUsed, totalCreditCardBalance)}
             lent={lentAmount}
           />
         </div>
@@ -399,15 +436,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 <div className="flex items-center justify-between mb-2">
                   <BankLogo id={source.id} name={source.name} size="sm" />
                   <span className="text-[10px] text-zinc-400 uppercase font-mono">
-                    {source.accountNumber || source.type}
+                    {source.accountNumber || (source.type === 'credit_card' ? 'Credit Card' : source.type)}
                   </span>
                 </div>
                 <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate group-hover:text-zinc-600 dark:group-hover:text-zinc-300">
                   {source.name}
                 </div>
                 <div className="text-sm font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100 mt-1">
+                  {source.type === 'credit_card' ? 'Owed ' : ''}
                   {formatCurrency(source.balance)}
                 </div>
+                {source.type === 'credit_card' && (
+                  <div className="text-[10px] text-zinc-500">
+                    {formatCurrency(Math.max(0, (source.creditLimit || 0) - source.balance))} available
+                  </div>
+                )}
               </div>
             ))}
           </div>

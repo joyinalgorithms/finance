@@ -1,15 +1,16 @@
 import { FundSource } from '../types/finance';
+import { getBankCardImageUrl } from './bankAssets';
 
 export const PRESET_FUND_SOURCES: Omit<FundSource, 'balance'>[] = [
-  { id: 'maribank', name: 'MariBank', type: 'bank', currency: 'PHP', isPreset: true, color: '#FF5722', cardSkin: 'gold', cardImageUrl: '/cards/maribank.png' },
-  { id: 'maya', name: 'Maya', type: 'ewallet', currency: 'PHP', isPreset: true, color: '#00D632', cardSkin: 'obsidian', cardImageUrl: '/cards/maya.png' },
-  { id: 'gcash', name: 'GCash', type: 'ewallet', currency: 'PHP', isPreset: true, color: '#007DFE', cardSkin: 'navy', cardImageUrl: '/cards/gcash.png' },
-  { id: 'landbank', name: 'Landbank', type: 'bank', currency: 'PHP', isPreset: true, color: '#1B5E20', cardSkin: 'emerald', cardImageUrl: '/cards/landbank.png' },
-  { id: 'bdo', name: 'BDO Unibank', type: 'bank', currency: 'PHP', isPreset: true, color: '#003399', cardSkin: 'navy', cardImageUrl: '/cards/bdo.png' },
-  { id: 'metrobank', name: 'Metrobank', type: 'bank', currency: 'PHP', isPreset: true, color: '#0D47A1', cardSkin: 'titanium', cardImageUrl: '/cards/metrobank.png' },
-  { id: 'bpi', name: 'BPI', type: 'bank', currency: 'PHP', isPreset: true, color: '#B71C1C', cardSkin: 'crimson', cardImageUrl: '/cards/bpi.png' },
-  { id: 'gotyme', name: 'GoTyme Bank', type: 'bank', currency: 'PHP', isPreset: true, color: '#00C853', cardSkin: 'emerald', cardImageUrl: '/cards/gotyme.png' },
-  { id: 'unionbank', name: 'UnionBank', type: 'bank', currency: 'PHP', isPreset: true, color: '#F57C00', cardSkin: 'gold', cardImageUrl: '/cards/unionbank.png' },
+  { id: 'maribank', name: 'MariBank', type: 'bank', currency: 'PHP', isPreset: true, color: '#FF5722', cardSkin: 'gold', cardImageUrl: getBankCardImageUrl('maribank', 'MariBank') },
+  { id: 'maya', name: 'Maya', type: 'ewallet', currency: 'PHP', isPreset: true, color: '#00D632', cardSkin: 'obsidian', cardImageUrl: getBankCardImageUrl('maya', 'Maya') },
+  { id: 'gcash', name: 'GCash', type: 'ewallet', currency: 'PHP', isPreset: true, color: '#007DFE', cardSkin: 'navy', cardImageUrl: getBankCardImageUrl('gcash', 'GCash') },
+  { id: 'landbank', name: 'Landbank', type: 'bank', currency: 'PHP', isPreset: true, color: '#1B5E20', cardSkin: 'emerald', cardImageUrl: getBankCardImageUrl('landbank', 'Landbank') },
+  { id: 'bdo', name: 'BDO Unibank', type: 'bank', currency: 'PHP', isPreset: true, color: '#003399', cardSkin: 'navy', cardImageUrl: getBankCardImageUrl('bdo', 'BDO Unibank') },
+  { id: 'metrobank', name: 'Metrobank', type: 'bank', currency: 'PHP', isPreset: true, color: '#0D47A1', cardSkin: 'titanium', cardImageUrl: getBankCardImageUrl('metrobank', 'Metrobank') },
+  { id: 'bpi', name: 'BPI', type: 'bank', currency: 'PHP', isPreset: true, color: '#B71C1C', cardSkin: 'crimson' },
+  { id: 'gotyme', name: 'GoTyme Bank', type: 'bank', currency: 'PHP', isPreset: true, color: '#00C853', cardSkin: 'emerald' },
+  { id: 'unionbank', name: 'UnionBank', type: 'bank', currency: 'PHP', isPreset: true, color: '#F57C00', cardSkin: 'gold' },
   { id: 'cash', name: 'Cash on Hand', type: 'cash', currency: 'PHP', isPreset: true, color: '#455A64', cardSkin: 'pearl' },
 ];
 

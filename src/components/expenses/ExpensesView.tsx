@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Search, 
   Filter, 
@@ -16,6 +16,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { ExpenseCategory } from '../../types/finance';
 import { ConfirmModal } from '../common/ConfirmModal';
+import { addMoney } from '../../utils/financeMath';
 
 export const ExpensesView: React.FC = () => {
   const {
@@ -31,6 +32,8 @@ export const ExpensesView: React.FC = () => {
   const [selectedFundSource, setSelectedFundSource] = useState<string>('all');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteInProgress = useRef(false);
   const itemsPerPage = 8;
 
   // Deletion modal state
@@ -70,7 +73,7 @@ export const ExpensesView: React.FC = () => {
   }, [expenses, searchQuery, selectedCategory, selectedFundSource, selectedPaymentMethod]);
 
   const totalFilteredAmount = useMemo(() => {
-    return filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+    return filteredExpenses.reduce((sum, e) => addMoney(sum, e.amount), 0);
   }, [filteredExpenses]);
 
   // Pagination
@@ -81,11 +84,23 @@ export const ExpensesView: React.FC = () => {
   }, [filteredExpenses, currentPage]);
 
   const handleConfirmDelete = () => {
+    if (deleteInProgress.current) return;
     if (deleteId) {
-      deleteExpense(deleteId);
-      setDeleteId(null);
+      deleteInProgress.current = true;
+      try {
+        deleteExpense(deleteId);
+        setDeleteId(null);
+        setDeleteError('');
+      } catch (cause) {
+        setDeleteId(null);
+        setDeleteError(cause instanceof Error ? cause.message : 'Unable to delete this expense.');
+      }
     }
   };
+
+  useEffect(() => {
+    if (deleteId === null) deleteInProgress.current = false;
+  }, [deleteId]);
 
   return (
     <div className="space-y-6 pb-16">
@@ -114,6 +129,12 @@ export const ExpensesView: React.FC = () => {
           <span>Add Expense</span>
         </button>
       </div>
+
+      {deleteError && (
+        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+          {deleteError}
+        </p>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
@@ -249,7 +270,7 @@ export const ExpensesView: React.FC = () => {
                       {exp.paymentMethod === 'credit' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 px-1.5 py-0.5 rounded">
                           <CreditCard className="w-3 h-3" />
-                          Credit
+                          Credit Card
                         </span>
                       ) : exp.paymentMethod === 'bnpl' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
@@ -270,8 +291,11 @@ export const ExpensesView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setDeleteId(exp.id)}
-                        className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                        title="Delete expense and refund balance"
+                        disabled={(exp.bnplDetails?.installmentsPaid || exp.bnplDetails?.payments?.length || 0) > 0}
+                        className="p-1.5 text-zinc-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-zinc-400 dark:hover:text-red-400 transition-colors"
+                        title={(exp.bnplDetails?.installmentsPaid || exp.bnplDetails?.payments?.length || 0) > 0
+                          ? 'BNPL plans with recorded payments cannot be deleted'
+                          : 'Delete expense and refund balance'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

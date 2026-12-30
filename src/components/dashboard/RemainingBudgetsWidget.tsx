@@ -3,6 +3,7 @@ import { Layers, Plus, ArrowRight, CheckCircle2, Sparkles } from 'lucide-react';
 import { BudgetAllocation } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
 import { BankLogo } from '../common/BankLogos';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 interface RemainingBudgetsWidgetProps {
   allocations: BudgetAllocation[];
@@ -17,9 +18,9 @@ export const RemainingBudgetsWidget: React.FC<RemainingBudgetsWidgetProps> = ({
 }) => {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const totalAllocated = allocations.reduce((sum, a) => sum + a.targetAmount, 0);
-  const totalSpent = allocations.reduce((sum, a) => sum + a.spentAmount, 0);
-  const totalRemaining = Math.max(0, totalAllocated - totalSpent);
+  const totalAllocated = allocations.reduce((sum, a) => addMoney(sum, a.targetAmount), 0);
+  const totalSpent = allocations.reduce((sum, a) => addMoney(sum, a.spentAmount), 0);
+  const totalRemaining = Math.max(0, roundMoney(totalAllocated - totalSpent));
   const overallRemainingPct = totalAllocated > 0 ? Math.round((totalRemaining / totalAllocated) * 100) : 0;
 
   return (
@@ -51,7 +52,7 @@ export const RemainingBudgetsWidget: React.FC<RemainingBudgetsWidgetProps> = ({
       {/* Allocation Envelopes List with Hover Animations */}
       <div className="space-y-3.5">
         {allocations.map((alloc) => {
-          const remaining = Math.max(0, alloc.targetAmount - alloc.spentAmount);
+          const remaining = Math.max(0, roundMoney(alloc.targetAmount - alloc.spentAmount));
           const percentUsed = alloc.targetAmount > 0 
             ? Math.min(100, Math.round((alloc.spentAmount / alloc.targetAmount) * 100))
             : 0;

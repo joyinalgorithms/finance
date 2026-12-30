@@ -18,6 +18,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { WishlistItem, ExpenseCategory, WishlistStatus, WishlistPriority } from '../../types/finance';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { ConfirmModal } from '../common/ConfirmModal';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 const CATEGORIES: ExpenseCategory[] = [
   'Shopping & Goods',
@@ -93,7 +94,7 @@ export const WishlistView: React.FC = () => {
   const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formName.trim()) return;
-    const priceNum = parseFloat(formPrice) || 0;
+    const priceNum = roundMoney(parseFloat(formPrice) || 0);
 
     if (editingItem) {
       updateWishlistItem(editingItem.id, {
@@ -152,7 +153,10 @@ export const WishlistView: React.FC = () => {
   }, [filteredWishlist, currentPage]);
 
   // Aggregate stats
-  const totalValue = wishlist.reduce((sum, item) => sum + (item.status !== 'Purchased' ? item.estimatedPrice : 0), 0);
+  const totalValue = wishlist.reduce(
+    (sum, item) => addMoney(sum, item.status !== 'Purchased' ? item.estimatedPrice : 0),
+    0,
+  );
   const savedForCount = wishlist.filter(w => w.status === 'Saved For').length;
   const highPriorityCount = wishlist.filter(w => w.priority === 'High' && w.status !== 'Purchased').length;
 

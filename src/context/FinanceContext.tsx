@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, ReactNode } from 'react';
 import { 
   FundSource, 
   IncomePlan, 
@@ -10,6 +10,16 @@ import {
   UpcomingDueItem,
   PaymentMethod
 } from '../types/finance';
+import {
+  addMoney,
+  addMonthsToDateKey,
+  calculateLoanPayment,
+  calculateBNPLInstallmentAmount,
+  daysBetweenDateKeys,
+  getLocalDateKey,
+  isValidDateKey,
+  roundMoney,
+} from '../utils/financeMath';
 
 interface FinanceContextType {
   fundSources: FundSource[];
@@ -23,6 +33,11 @@ interface FinanceContextType {
   upcomingDues: UpcomingDueItem[];
   theme: 'light' | 'dark';
   hasCompletedOnboarding: boolean;
+  isFinanceDataLoading: boolean;
+  financeDataError: string | null;
+  financeDataSaveError: string | null;
+  retryFinanceData: () => void;
+  flushFinanceData: () => Promise<void>;
   
   // Actions
   setTheme: (theme: 'light' | 'dark') => void;
@@ -36,6 +51,7 @@ interface FinanceContextType {
   updateFundSourceBalance: (id: string, newBalance: number) => void;
   editFundSource: (id: string, updates: Partial<FundSource>) => void;
   deleteFundSource: (id: string) => void;
+  transferFunds: (fromId: string, toId: string, amount: number) => void;
   
   // Expense Management
   addExpense: (expenseData: Omit<Expense, 'id' | 'createdAt'>) => Expense;
@@ -59,6 +75,7 @@ interface FinanceContextType {
   editLoan: (id: string, updates: Partial<Loan>) => void;
   deleteLoan: (id: string) => void;
   payLoanInstallment: (loanId: string, amount: number, fundSourceId: string) => void;
+  payBNPLInstallment: (expenseId: string, fundSourceId: string) => void;
   
   // Quick prefill helper for Add Expense modal
   pendingExpensePrefill: Partial<Expense> | null;
@@ -75,13 +92,17 @@ interface FinanceContextType {
   totalNetWorth: number;
   totalPeriodIncome: number;
   totalPeriodExpenses: number;
+  totalPeriodSaved: number;
   totalPeriodRemaining: number;
   savingsRate: number;
   totalOutstandingLoans: number;
   totalBNPLUsed: number;
+  totalCreditCardBalance: number;
 
   // Emergency Fund Target & Liabilities
   desiredEmergencyFundTarget: number | null;
+  emergencyFundSourceId: string | null;
+  setEmergencyFundSourceId: (id: string | null) => void;
   setDesiredEmergencyFundTarget: (val: number | null) => void;
   creditLiabilities: number;
   setCreditLiabilities: (val: number) => void;
@@ -93,152 +114,102 @@ interface FinanceContextType {
 
 const FinanceContext = createContext<FinanceContextType | undefined>(undefined);
 
-const STORAGE_KEYS = {
-  FUND_SOURCES: 'ft_fund_sources_v4',
-  INCOME_PLANS: 'ft_income_plans_v4',
-  CURRENT_PERIOD: 'ft_current_period_v4',
-  EXPENSES: 'ft_expenses_v4',
-  WISHLIST: 'ft_wishlist_v4',
-  BNPL_ACCOUNTS: 'ft_bnpl_accounts_v4',
-  LOANS: 'ft_loans_v4',
-  THEME: 'ft_theme_v3',
-  ONBOARDING: 'ft_onboarding_completed_v4',
-  EMERGENCY_TARGET: 'ft_emergency_target_v4',
-  CREDIT_LIABILITIES: 'ft_credit_liabilities_v4',
-  DEBT_LIABILITIES: 'ft_debt_liabilities_v4',
-  LENT_AMOUNT: 'ft_lent_amount_v4',
-};
+const THEME_STORAGE_KEY = 'ft_theme_v3';
+
+interface PersistedFinanceData {
+  fundSources: FundSource[];
+  incomePlans: IncomePlan[];
+  currentPeriodKey: string;
+  expenses: Expense[];
+  wishlist: WishlistItem[];
+  bnplAccounts: BNPLAccount[];
+  loans: Loan[];
+  hasCompletedOnboarding: boolean;
+  desiredEmergencyFundTarget: number | null;
+  emergencyFundSourceId: string | null;
+  creditLiabilities: number;
+  debtLiabilities: number;
+  lentAmount: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? value as T[] : [];
+}
+
+function asNumber(value: unknown, fallback: number) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
 
 const getCurrentPeriodKey = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
 
-export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+export const FinanceProvider: React.FC<{ children: ReactNode; userId: string }> = ({ children, userId }) => {
   // Theme state
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.THEME);
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
 
-  // Onboarding state
-  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ONBOARDING);
-    return saved === 'true';
-  });
-
-  // Fund Sources
-  const [fundSources, setFundSources] = useState<FundSource[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.FUND_SOURCES);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse fund sources', e);
-      }
-    }
-    return [];
-  });
-
-  // Income Plans
-  const [incomePlans, setIncomePlans] = useState<IncomePlan[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.INCOME_PLANS);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse income plans', e);
-      }
-    }
-    return [];
-  });
-
-  // Current Period Key
-  const [currentPeriodKey, setCurrentPeriodKeyState] = useState<string>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.CURRENT_PERIOD);
-    return saved || getCurrentPeriodKey();
-  });
-
-  // Desired Emergency Fund Target (null by default -> "No amount chosen yet")
-  const [desiredEmergencyFundTarget, setDesiredEmergencyFundTarget] = useState<number | null>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.EMERGENCY_TARGET);
-    return saved ? Number(saved) : null;
-  });
-
-  // Credit Liabilities
-  const [creditLiabilities, setCreditLiabilities] = useState<number>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.CREDIT_LIABILITIES);
-    return saved !== null ? Number(saved) : 0;
-  });
-
-  // Debt Liabilities (default ₱0.00)
-  const [debtLiabilities, setDebtLiabilities] = useState<number>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.DEBT_LIABILITIES);
-    return saved !== null ? Number(saved) : 0;
-  });
-
-  // Lent Amount (default ₱0.00)
-  const [lentAmount, setLentAmount] = useState<number>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.LENT_AMOUNT);
-    return saved !== null ? Number(saved) : 0;
-  });
-
-  // Expenses
-  const [expenses, setExpenses] = useState<Expense[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.EXPENSES);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse expenses', e);
-      }
-    }
-    return [];
-  });
-
-  // Wishlist
-  const [wishlist, setWishlist] = useState<WishlistItem[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.WISHLIST);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse wishlist', e);
-      }
-    }
-    return [];
-  });
-
-  // BNPL Accounts
-  const [bnplAccounts, setBnplAccounts] = useState<BNPLAccount[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.BNPL_ACCOUNTS);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse BNPL accounts', e);
-      }
-    }
-    return [];
-  });
-
-  // Loans
-  const [loans, setLoans] = useState<Loan[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.LOANS);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse loans', e);
-      }
-    }
-    return [];
-  });
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
+  const [fundSources, setFundSources] = useState<FundSource[]>([]);
+  const [incomePlans, setIncomePlans] = useState<IncomePlan[]>([]);
+  const [currentPeriodKey, setCurrentPeriodKeyState] = useState(getCurrentPeriodKey);
+  const [desiredEmergencyFundTarget, setDesiredEmergencyFundTarget] = useState<number | null>(null);
+  const [emergencyFundSourceId, setEmergencyFundSourceId] = useState<string | null>(null);
+  const [creditLiabilities, setCreditLiabilities] = useState(0);
+  const [debtLiabilities, setDebtLiabilities] = useState(0);
+  const [lentAmount, setLentAmount] = useState(0);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
+  const [bnplAccounts, setBnplAccounts] = useState<BNPLAccount[]>([]);
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [isFinanceDataLoading, setIsFinanceDataLoading] = useState(true);
+  const [financeDataError, setFinanceDataError] = useState<string | null>(null);
+  const [financeDataSaveError, setFinanceDataSaveError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveRevision = useRef(0);
 
   // Global modal state for Add Expense
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
   const [pendingExpensePrefill, setPendingExpensePrefill] = useState<Partial<Expense> | null>(null);
+
+  const financeDataSnapshot = useMemo<PersistedFinanceData>(() => ({
+    fundSources,
+    incomePlans,
+    currentPeriodKey,
+    expenses,
+    wishlist,
+    bnplAccounts,
+    loans,
+    hasCompletedOnboarding,
+    desiredEmergencyFundTarget,
+    emergencyFundSourceId,
+    creditLiabilities,
+    debtLiabilities,
+    lentAmount,
+  }), [
+    fundSources,
+    incomePlans,
+    currentPeriodKey,
+    expenses,
+    wishlist,
+    bnplAccounts,
+    loans,
+    hasCompletedOnboarding,
+    desiredEmergencyFundTarget,
+    emergencyFundSourceId,
+    creditLiabilities,
+    debtLiabilities,
+    lentAmount,
+  ]);
 
   // Sync theme to HTML class & document attribute
   useEffect(() => {
@@ -251,61 +222,97 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       document.body.classList.remove('dark');
       document.documentElement.setAttribute('data-theme', 'light');
     }
-    localStorage.setItem(STORAGE_KEYS.THEME, theme);
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
-  // Persist states
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.FUND_SOURCES, JSON.stringify(fundSources));
-  }, [fundSources]);
+    const controller = new AbortController();
+    setIsFinanceDataLoading(true);
+    setFinanceDataError(null);
+    setFinanceDataSaveError(null);
+
+    fetch('/api/finance-data', { credentials: 'same-origin', signal: controller.signal })
+      .then(async response => {
+        const result = await response.json() as { data?: unknown; error?: string };
+        if (!response.ok) {
+          throw new Error(result.error || 'Unable to load your finance data.');
+        }
+
+        if (result.data !== null && result.data !== undefined) {
+          if (!isRecord(result.data)) throw new Error('The saved finance data is invalid.');
+          const data = result.data as Partial<PersistedFinanceData>;
+          setFundSources(asArray<FundSource>(data.fundSources));
+          setIncomePlans(asArray<IncomePlan>(data.incomePlans));
+          setCurrentPeriodKeyState(
+            typeof data.currentPeriodKey === 'string' ? data.currentPeriodKey : getCurrentPeriodKey(),
+          );
+          setExpenses(asArray<Expense>(data.expenses));
+          setWishlist(asArray<WishlistItem>(data.wishlist));
+          setBnplAccounts(asArray<BNPLAccount>(data.bnplAccounts));
+          setLoans(asArray<Loan>(data.loans));
+          setHasCompletedOnboarding(data.hasCompletedOnboarding === true);
+          setDesiredEmergencyFundTarget(
+            typeof data.desiredEmergencyFundTarget === 'number' &&
+              Number.isFinite(data.desiredEmergencyFundTarget)
+              ? data.desiredEmergencyFundTarget
+              : null,
+          );
+          setEmergencyFundSourceId(
+            typeof data.emergencyFundSourceId === 'string' ? data.emergencyFundSourceId : null,
+          );
+          setCreditLiabilities(asNumber(data.creditLiabilities, 0));
+          setDebtLiabilities(asNumber(data.debtLiabilities, 0));
+          setLentAmount(asNumber(data.lentAmount, 0));
+        }
+
+        setIsFinanceDataLoading(false);
+      })
+      .catch(cause => {
+        if (controller.signal.aborted) return;
+        setFinanceDataError(
+          cause instanceof Error ? cause.message : 'Unable to load your finance data.',
+        );
+        setIsFinanceDataLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [userId, loadAttempt]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.INCOME_PLANS, JSON.stringify(incomePlans));
-  }, [incomePlans]);
+    if (isFinanceDataLoading || financeDataError) return;
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(expenses));
-  }, [expenses]);
+    const revision = ++saveRevision.current;
+    const timeout = window.setTimeout(() => {
+      saveQueue.current = saveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          if (revision !== saveRevision.current) return;
+          const response = await fetch('/api/finance-data', {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: financeDataSnapshot }),
+          });
+          if (!response.ok) {
+            throw new Error(`Unable to save finance data (HTTP ${response.status}).`);
+          }
+          if (revision === saveRevision.current) setFinanceDataSaveError(null);
+        })
+        .catch(cause => {
+          if (revision === saveRevision.current) {
+            setFinanceDataSaveError(
+              cause instanceof Error ? cause.message : 'Unable to save finance data.',
+            );
+          }
+        });
+    }, 350);
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.WISHLIST, JSON.stringify(wishlist));
-  }, [wishlist]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.BNPL_ACCOUNTS, JSON.stringify(bnplAccounts));
-  }, [bnplAccounts]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(loans));
-  }, [loans]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CURRENT_PERIOD, currentPeriodKey);
-  }, [currentPeriodKey]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ONBOARDING, String(hasCompletedOnboarding));
-  }, [hasCompletedOnboarding]);
-
-  useEffect(() => {
-    if (desiredEmergencyFundTarget !== null) {
-      localStorage.setItem(STORAGE_KEYS.EMERGENCY_TARGET, String(desiredEmergencyFundTarget));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.EMERGENCY_TARGET);
-    }
-  }, [desiredEmergencyFundTarget]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CREDIT_LIABILITIES, String(creditLiabilities));
-  }, [creditLiabilities]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.DEBT_LIABILITIES, String(debtLiabilities));
-  }, [debtLiabilities]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.LENT_AMOUNT, String(lentAmount));
-  }, [lentAmount]);
+    return () => window.clearTimeout(timeout);
+  }, [
+    isFinanceDataLoading,
+    financeDataError,
+    financeDataSnapshot,
+  ]);
 
   const setTheme = (newTheme: 'light' | 'dark') => {
     setThemeState(newTheme);
@@ -322,6 +329,41 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const resetOnboarding = () => {
     setHasCompletedOnboarding(false);
+  };
+
+  const retryFinanceData = () => {
+    setLoadAttempt(value => value + 1);
+  };
+
+  const flushFinanceData = async () => {
+    if (isFinanceDataLoading || financeDataError) {
+      throw new Error('Finance data is not ready to save.');
+    }
+
+    const revision = ++saveRevision.current;
+    const queuedSave = saveQueue.current
+      .catch(() => undefined)
+      .then(async () => {
+        const response = await fetch('/api/finance-data', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: financeDataSnapshot }),
+        });
+        if (!response.ok) {
+          throw new Error(`Unable to save finance data (HTTP ${response.status}).`);
+        }
+        if (revision === saveRevision.current) setFinanceDataSaveError(null);
+      });
+
+    saveQueue.current = queuedSave;
+    try {
+      await queuedSave;
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Unable to save finance data.';
+      setFinanceDataSaveError(message);
+      throw new Error(message);
+    }
   };
 
   const setCurrentPeriodKey = (periodKey: string) => {
@@ -352,51 +394,228 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   // Fund Source Actions
   const addFundSource = (sourceData: Omit<FundSource, 'id'>) => {
+    const balance = roundMoney(sourceData.balance);
+    const creditLimit = sourceData.creditLimit === undefined
+      ? undefined
+      : roundMoney(sourceData.creditLimit);
+    if (!Number.isFinite(balance) || balance < 0) {
+      throw new Error('Enter a valid, non-negative account balance.');
+    }
+    if (sourceData.type === 'credit_card') {
+      if (!Number.isFinite(creditLimit) || (creditLimit ?? 0) <= 0) {
+        throw new Error('Enter a credit limit greater than zero.');
+      }
+      if (balance > (creditLimit ?? 0)) {
+        throw new Error('The outstanding balance cannot exceed the credit limit.');
+      }
+    }
     const newSource: FundSource = {
       ...sourceData,
+      balance,
+      ...(sourceData.type === 'credit_card' ? { creditLimit } : {}),
       id: `src_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     };
     setFundSources(prev => [...prev, newSource]);
   };
 
   const updateFundSourceBalance = (id: string, newBalance: number) => {
+    const balance = roundMoney(newBalance);
+    if (!Number.isFinite(balance) || balance < 0) {
+      throw new Error('A fund source balance cannot be negative or invalid.');
+    }
+    const source = fundSources.find(item => item.id === id);
+    if (source?.type === 'credit_card' && balance > (source.creditLimit ?? 0)) {
+      throw new Error('A credit-card balance cannot exceed its credit limit.');
+    }
     setFundSources(prev =>
-      prev.map(src => (src.id === id ? { ...src, balance: Math.max(0, newBalance) } : src))
+      prev.map(src => (src.id === id ? { ...src, balance } : src))
     );
   };
 
   const editFundSource = (id: string, updates: Partial<FundSource>) => {
+    const source = fundSources.find(item => item.id === id);
+    if (!source) throw new Error('The selected account could not be found.');
+    const type = updates.type ?? source.type;
+    const balance = roundMoney(updates.balance ?? source.balance);
+    const creditLimit = updates.creditLimit === undefined
+      ? source.creditLimit
+      : roundMoney(updates.creditLimit);
+    if (!Number.isFinite(balance) || balance < 0) {
+      throw new Error('A fund source balance cannot be negative or invalid.');
+    }
+    if (type === 'credit_card') {
+      if (!Number.isFinite(creditLimit) || (creditLimit ?? 0) <= 0) {
+        throw new Error('Enter a credit limit greater than zero.');
+      }
+      if (balance > (creditLimit ?? 0)) {
+        throw new Error('The outstanding balance cannot exceed the credit limit.');
+      }
+    } else if (source.type === 'credit_card' && balance > 0) {
+      throw new Error('Pay off the credit-card balance before changing its account type.');
+    }
     setFundSources(prev =>
-      prev.map(src => (src.id === id ? { ...src, ...updates } : src))
+      prev.map(src => (src.id === id
+        ? {
+            ...src,
+            ...updates,
+            type,
+            balance,
+            ...(type === 'credit_card' ? { creditLimit } : { creditLimit: undefined }),
+          }
+        : src))
     );
   };
 
   const deleteFundSource = (id: string) => {
+    const source = fundSources.find(item => item.id === id);
+    if (source?.type === 'credit_card' && source.balance > 0) {
+      throw new Error('Pay off this credit card before removing the account.');
+    }
     setFundSources(prev => prev.filter(src => src.id !== id));
+  };
+
+  const transferFunds = (fromId: string, toId: string, amount: number) => {
+    const transferAmount = roundMoney(amount);
+    if (!Number.isFinite(transferAmount) || transferAmount <= 0) {
+      throw new Error('Enter an amount greater than zero.');
+    }
+    if (!fromId || !toId || fromId === toId) {
+      throw new Error('Choose two different accounts.');
+    }
+
+    const fromSource = fundSources.find(source => source.id === fromId);
+    const toSource = fundSources.find(source => source.id === toId);
+    if (!fromSource || !toSource) {
+      throw new Error('One of the selected accounts is no longer available.');
+    }
+    if (fromSource.type === 'credit_card') {
+      throw new Error('Credit-card accounts cannot be used as a transfer source.');
+    }
+    if (!Number.isFinite(fromSource.balance) || fromSource.balance < 0) {
+      throw new Error('The source account balance is invalid.');
+    }
+    if (!Number.isFinite(toSource.balance) || toSource.balance < 0) {
+      throw new Error('The destination account balance is invalid.');
+    }
+    if (roundMoney(fromSource.balance) < transferAmount) {
+      throw new Error('The source account does not have enough balance.');
+    }
+    if (toSource.type === 'credit_card') {
+      if (roundMoney(toSource.balance) < transferAmount) {
+        throw new Error('A credit-card payment cannot exceed the amount currently owed.');
+      }
+    }
+
+    setFundSources(prev => prev.map(source => {
+      if (source.id === fromId) {
+        return { ...source, balance: roundMoney(source.balance - transferAmount) };
+      }
+      if (source.id === toId) {
+        return {
+          ...source,
+          balance: source.type === 'credit_card'
+            ? roundMoney(source.balance - transferAmount)
+            : addMoney(source.balance, transferAmount),
+        };
+      }
+      return source;
+    }));
   };
 
   // Add Expense
   const addExpense = (expenseData: Omit<Expense, 'id' | 'createdAt'>): Expense => {
+    const amount = roundMoney(expenseData.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Enter an expense amount greater than zero.');
+    }
+    if (!isValidDateKey(expenseData.date)) {
+      throw new Error('Enter a valid expense date.');
+    }
+
+    const source = fundSources.find(src => src.id === expenseData.fundSourceId);
+    if (expenseData.paymentMethod === 'cash') {
+      if (!source || source.type === 'credit_card') {
+        throw new Error('Select a cash, bank, or e-wallet account.');
+      }
+      if (!Number.isFinite(source.balance) || source.balance < 0) {
+        throw new Error('The selected account balance is invalid.');
+      }
+      if (roundMoney(source.balance) < amount) {
+        throw new Error('This fund source does not have enough balance for the expense.');
+      }
+    }
+    if (expenseData.paymentMethod === 'credit') {
+      if (!source || source.type !== 'credit_card') {
+        throw new Error('Select a valid credit-card account.');
+      }
+      if (
+        !Number.isFinite(source.balance) ||
+        source.balance < 0 ||
+        !Number.isFinite(source.creditLimit) ||
+        (source.creditLimit ?? 0) <= 0 ||
+        roundMoney((source.creditLimit ?? 0) - source.balance) < amount
+      ) {
+        throw new Error('This credit card does not have enough available credit.');
+      }
+    }
+
+    const bnplAccount = expenseData.paymentMethod === 'bnpl'
+      ? bnplAccounts.find(account => account.id === expenseData.bnplDetails?.bnplAccountId)
+      : undefined;
+    if (expenseData.paymentMethod === 'bnpl') {
+      const details = expenseData.bnplDetails;
+      if (!bnplAccount || !details) throw new Error('Select a valid BNPL account.');
+      if (!Number.isInteger(details.installments) || details.installments < 1 || details.installments > 12) {
+        throw new Error('Select an installment term between 1 and 12 months.');
+      }
+      if (
+        roundMoney(details.totalAmount) !== amount ||
+        !Number.isFinite(details.monthlyPayment) ||
+        details.monthlyPayment <= 0 ||
+        roundMoney(details.monthlyPayment) !== roundMoney(amount / details.installments) ||
+        !isValidDateKey(details.firstDueDate)
+      ) {
+        throw new Error('The BNPL amount, installment payment, or first due date is invalid.');
+      }
+      if (roundMoney(bnplAccount.creditLimit - bnplAccount.usedAmount) < amount) {
+        throw new Error('This BNPL account does not have enough available credit.');
+      }
+    }
+
     const newId = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const createdAt = new Date().toISOString();
     const newExpense: Expense = {
       ...expenseData,
+      amount,
       id: newId,
       createdAt,
+      ...(expenseData.linkedWishlistId
+        ? {
+            wishlistStatusBeforePurchase: wishlist.find(item => item.id === expenseData.linkedWishlistId)?.status,
+          }
+        : {}),
     };
 
-    // If cash / debit: deduct immediately from fund source
+    // Cash and debit purchases reduce the selected balance immediately.
     if (expenseData.paymentMethod === 'cash') {
       setFundSources(prev =>
         prev.map(src => {
           if (src.id === expenseData.fundSourceId) {
             return {
               ...src,
-              balance: Math.max(0, src.balance - expenseData.amount),
+              balance: roundMoney(src.balance - amount),
             };
           }
           return src;
         })
+      );
+    }
+
+    if (expenseData.paymentMethod === 'credit') {
+      setFundSources(prev =>
+        prev.map(src => src.id === expenseData.fundSourceId
+          ? { ...src, balance: addMoney(src.balance, amount) }
+          : src)
       );
     }
 
@@ -405,11 +624,11 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       setBnplAccounts(prev =>
         prev.map(acc => {
           if (acc.id === expenseData.bnplDetails?.bnplAccountId) {
-            const newUsed = acc.usedAmount + expenseData.amount;
+            const newUsed = addMoney(acc.usedAmount, amount);
             return {
               ...acc,
               usedAmount: newUsed,
-              availableLimit: Math.max(0, acc.creditLimit - newUsed),
+              availableLimit: roundMoney(Math.max(0, acc.creditLimit - newUsed)),
             };
           }
           return acc;
@@ -420,15 +639,16 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     // Add to expenses list
     setExpenses(prev => [newExpense, ...prev]);
 
-    // Update spent amount on current period's allocation
+    // Apply spending to the budget period in which the purchase occurred.
+    const expensePeriodKey = expenseData.date.slice(0, 7);
     setIncomePlans(prev => {
       return prev.map(plan => {
-        if (plan.periodKey === currentPeriodKey) {
+        if (plan.periodKey === expensePeriodKey) {
           const updatedAllocations = plan.allocations.map(alloc => {
-            if (alloc.id === expenseData.allocationId || alloc.name === expenseData.allocationName) {
+            if (alloc.id === expenseData.allocationId) {
               return {
                 ...alloc,
-                spentAmount: alloc.spentAmount + expenseData.amount,
+                spentAmount: addMoney(alloc.spentAmount, amount),
               };
             }
             return alloc;
@@ -459,6 +679,9 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   const deleteExpense = (id: string) => {
     const expenseToDelete = expenses.find(e => e.id === id);
     if (!expenseToDelete) return;
+    if ((expenseToDelete.bnplDetails?.installmentsPaid || expenseToDelete.bnplDetails?.payments?.length || 0) > 0) {
+      throw new Error('This BNPL plan has recorded payments and cannot be deleted.');
+    }
 
     // Refund fund source if it was cash/debit
     if (expenseToDelete.paymentMethod === 'cash') {
@@ -467,7 +690,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
           if (src.id === expenseToDelete.fundSourceId) {
             return {
               ...src,
-              balance: src.balance + expenseToDelete.amount,
+              balance: addMoney(src.balance, expenseToDelete.amount),
             };
           }
           return src;
@@ -475,16 +698,30 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       );
     }
 
+    if (expenseToDelete.paymentMethod === 'credit') {
+      const source = fundSources.find(item => item.id === expenseToDelete.fundSourceId);
+      if (source?.type === 'credit_card') {
+        if (roundMoney(source.balance) < roundMoney(expenseToDelete.amount)) {
+          throw new Error('This purchase cannot be removed because the current amount owed is lower than its amount.');
+        }
+        setFundSources(prev =>
+          prev.map(item => item.id === source.id
+            ? { ...item, balance: roundMoney(item.balance - expenseToDelete.amount) }
+            : item)
+        );
+      }
+    }
+
     // Revert BNPL usage if it was BNPL
     if (expenseToDelete.paymentMethod === 'bnpl' && expenseToDelete.bnplDetails) {
       setBnplAccounts(prev =>
         prev.map(acc => {
           if (acc.id === expenseToDelete.bnplDetails?.bnplAccountId) {
-            const newUsed = Math.max(0, acc.usedAmount - expenseToDelete.amount);
+            const newUsed = roundMoney(Math.max(0, acc.usedAmount - expenseToDelete.amount));
             return {
               ...acc,
               usedAmount: newUsed,
-              availableLimit: acc.creditLimit - newUsed,
+              availableLimit: roundMoney(Math.max(0, acc.creditLimit - newUsed)),
             };
           }
           return acc;
@@ -492,14 +729,16 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       );
     }
 
-    // Decrement allocation spentAmount
+    // Revert spending in the same budget period as the original purchase.
+    const expensePeriodKey = expenseToDelete.date.slice(0, 7);
     setIncomePlans(prev =>
       prev.map(plan => {
+        if (plan.periodKey !== expensePeriodKey) return plan;
         const updatedAllocations = plan.allocations.map(alloc => {
-          if (alloc.id === expenseToDelete.allocationId || alloc.name === expenseToDelete.allocationName) {
+          if (alloc.id === expenseToDelete.allocationId) {
             return {
               ...alloc,
-              spentAmount: Math.max(0, alloc.spentAmount - expenseToDelete.amount),
+              spentAmount: roundMoney(Math.max(0, alloc.spentAmount - expenseToDelete.amount)),
             };
           }
           return alloc;
@@ -512,18 +751,42 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     );
 
     setExpenses(prev => prev.filter(e => e.id !== id));
+    if (expenseToDelete.linkedWishlistId) {
+      setWishlist(prev =>
+        prev.map(item =>
+          item.id === expenseToDelete.linkedWishlistId
+            ? { ...item, status: expenseToDelete.wishlistStatusBeforePurchase || 'Planning' }
+            : item
+        )
+      );
+    }
   };
 
   // Save Income Plan
   const saveIncomePlan = (updatedPlan: IncomePlan) => {
+    const planWithCalculatedSpending: IncomePlan = {
+      ...updatedPlan,
+      salary: roundMoney(updatedPlan.salary),
+      additionalIncome: roundMoney(updatedPlan.additionalIncome),
+      totalIncome: addMoney(updatedPlan.salary, updatedPlan.additionalIncome),
+      allocations: updatedPlan.allocations.map(allocation => ({
+        ...allocation,
+        spentAmount: expenses
+          .filter(expense =>
+            expense.date.startsWith(updatedPlan.periodKey) &&
+            expense.allocationId === allocation.id
+          )
+          .reduce((sum, expense) => addMoney(sum, expense.amount), 0),
+      })),
+    };
     setIncomePlans(prev => {
-      const index = prev.findIndex(p => p.periodKey === updatedPlan.periodKey);
+      const index = prev.findIndex(p => p.periodKey === planWithCalculatedSpending.periodKey);
       if (index >= 0) {
         const copy = [...prev];
-        copy[index] = updatedPlan;
+        copy[index] = planWithCalculatedSpending;
         return copy;
       }
-      return [updatedPlan, ...prev];
+      return [planWithCalculatedSpending, ...prev];
     });
   };
 
@@ -532,7 +795,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     const newItem: WishlistItem = {
       ...itemData,
       id: `wish_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      createdAt: new Date().toISOString().split('T')[0],
+      createdAt: getLocalDateKey(),
     };
     setWishlist(prev => [newItem, ...prev]);
   };
@@ -570,15 +833,24 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   const addLoan = (loanData: Omit<Loan, 'id' | 'createdAt'>) => {
     const newLoan: Loan = {
       ...loanData,
+      dueDay: loanData.dueDay ?? Number(loanData.nextDueDate.split('-')[2]),
       id: `loan_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      createdAt: new Date().toISOString().split('T')[0],
+      createdAt: getLocalDateKey(),
     };
     setLoans(prev => [newLoan, ...prev]);
   };
 
   const editLoan = (id: string, updates: Partial<Loan>) => {
     setLoans(prev =>
-      prev.map(l => (l.id === id ? { ...l, ...updates } : l))
+      prev.map(l => (l.id === id
+        ? {
+            ...l,
+            ...updates,
+            ...(updates.nextDueDate
+              ? { dueDay: Number(updates.nextDueDate.split('-')[2]) }
+              : {}),
+          }
+        : l))
     );
   };
 
@@ -590,29 +862,62 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   const payLoanInstallment = (loanId: string, amount: number, fundSourceId: string) => {
     const loan = loans.find(l => l.id === loanId);
     const source = fundSources.find(s => s.id === fundSourceId);
-    if (!loan || !source) return;
+    const payment = roundMoney(amount);
+    if (!loan || loan.status !== 'Active') throw new Error('Select an active loan to pay.');
+    if (!source || source.type === 'credit_card') {
+      throw new Error('Select a cash, bank, or e-wallet account to pay from.');
+    }
+    if (!Number.isFinite(payment) || payment <= 0) throw new Error('Enter a valid payment amount.');
 
-    // Deduct from fund source
-    updateFundSourceBalance(fundSourceId, source.balance - amount);
+    const breakdown = calculateLoanPayment(
+      loan.remainingBalance,
+      payment,
+      loan.interestRate,
+    );
+    if (payment > breakdown.payoffAmount) {
+      throw new Error(`The payment cannot exceed the payoff amount of ₱${breakdown.payoffAmount.toFixed(2)}.`);
+    }
+    const minimumPayment = Math.min(
+      Math.max(roundMoney(loan.monthlyPayment), addMoney(breakdown.interest, 0.01)),
+      breakdown.payoffAmount,
+    );
+    if (payment < minimumPayment) {
+      throw new Error('The payment must cover the scheduled installment or the full payoff amount.');
+    }
 
-    // Advance next due date by 1 month
-    const [year, month, day] = loan.nextDueDate.split('-').map(Number);
-    const nextDateObj = new Date(year, month, day); // month is already +1 in zero-indexed
-    const nextDueDateStr = nextDateObj.toISOString().split('T')[0];
+    // addExpense performs the single balance deduction and records the transaction.
+    addExpense({
+      itemName: `${loan.name} Monthly Payment`,
+      amount: payment,
+      category: 'Loan & Debt Repayment',
+      date: getLocalDateKey(),
+      fundSourceId,
+      fundSourceName: source.name,
+      paymentMethod: 'cash',
+      allocationId: currentIncomePlan.allocations[0]?.id || 'alloc_loan',
+      allocationName: currentIncomePlan.allocations[0]?.name || 'Living Essentials',
+      notes: `Loan payment for ${loan.lender}. Interest: ₱${breakdown.interest.toFixed(2)}; principal: ₱${breakdown.principalPaid.toFixed(2)}.`,
+    });
 
-    const newRemainingBalance = Math.max(0, loan.remainingBalance - amount);
-    const newRemainingMonths = Math.max(0, loan.remainingMonths - 1);
+    const newRemainingBalance = breakdown.remainingBalance;
     const newStatus = newRemainingBalance === 0 ? 'Paid Off' : 'Active';
-
-    // Update loan
     setLoans(prev =>
       prev.map(l => {
         if (l.id === loanId) {
           return {
             ...l,
             remainingBalance: newRemainingBalance,
-            remainingMonths: newRemainingMonths,
-            nextDueDate: nextDueDateStr,
+            remainingMonths: newStatus === 'Paid Off'
+              ? 0
+              : Math.max(0, l.remainingMonths - 1),
+            nextDueDate: newStatus === 'Paid Off'
+              ? l.nextDueDate
+              : addMonthsToDateKey(
+                  l.nextDueDate,
+                  1,
+                  l.dueDay ?? Number(l.nextDueDate.split('-')[2]),
+                ),
+            dueDay: l.dueDay ?? Number(l.nextDueDate.split('-')[2]),
             status: newStatus,
           };
         }
@@ -620,33 +925,95 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       })
     );
 
-    // Record as expense transaction
-    addExpense({
-      itemName: `${loan.name} Monthly Payment`,
-      amount,
-      category: 'Loan & Debt Repayment',
-      date: new Date().toISOString().split('T')[0],
-      fundSourceId,
-      fundSourceName: source.name,
-      paymentMethod: 'cash',
-      allocationId: currentIncomePlan.allocations[0]?.id || 'alloc_loan',
-      allocationName: currentIncomePlan.allocations[0]?.name || 'Living Essentials',
-      notes: `Loan payment for ${loan.lender}. Remaining: ₱${newRemainingBalance.toLocaleString()}`,
-    });
+  };
+
+  const payBNPLInstallment = (expenseId: string, fundSourceId: string) => {
+    const expense = expenses.find(item => item.id === expenseId);
+    const details = expense?.bnplDetails;
+    const account = details && bnplAccounts.find(item => item.id === details.bnplAccountId);
+    const source = fundSources.find(item => item.id === fundSourceId);
+    if (!expense || expense.paymentMethod !== 'bnpl' || !details || !account) {
+      throw new Error('The BNPL plan or account could not be found.');
+    }
+    if (!source || source.type === 'credit_card') {
+      throw new Error('Select a cash, bank, or e-wallet account to pay from.');
+    }
+
+    const payments = details.payments || [];
+    const paidCount = details.installmentsPaid ?? payments.length;
+    if (
+      !Number.isInteger(details.installments) ||
+      details.installments < 1 ||
+      details.installments > 12 ||
+      paidCount < 0 ||
+      paidCount >= details.installments
+    ) {
+      throw new Error('All installments for this BNPL plan have already been paid.');
+    }
+    const totalPaid = payments.length > 0
+      ? payments.reduce((sum, payment) => addMoney(sum, payment.amount), 0)
+      : roundMoney(details.monthlyPayment * paidCount);
+    const paymentAmount = calculateBNPLInstallmentAmount(
+      details.totalAmount,
+      details.monthlyPayment,
+      totalPaid,
+    );
+    if (paymentAmount <= 0) throw new Error('There is no outstanding amount on this BNPL plan.');
+    if (
+      !Number.isFinite(source.balance) ||
+      source.balance < 0 ||
+      roundMoney(source.balance) < paymentAmount
+    ) {
+      throw new Error('This fund source does not have enough balance for the installment.');
+    }
+
+    setFundSources(prev =>
+      prev.map(item => item.id === source.id
+        ? { ...item, balance: roundMoney(item.balance - paymentAmount) }
+        : item)
+    );
+    const newUsedAmount = roundMoney(Math.max(0, account.usedAmount - paymentAmount));
+    setBnplAccounts(prev =>
+      prev.map(item => item.id === account.id
+        ? {
+            ...item,
+            usedAmount: newUsedAmount,
+            availableLimit: roundMoney(Math.max(0, item.creditLimit - newUsedAmount)),
+          }
+        : item)
+    );
+    setExpenses(prev =>
+      prev.map(item => item.id === expenseId
+        ? {
+            ...item,
+            bnplDetails: {
+              ...details,
+              installmentsPaid: paidCount + 1,
+              payments: [
+                ...payments,
+                {
+                  date: getLocalDateKey(),
+                  amount: paymentAmount,
+                  fundSourceId: source.id,
+                  fundSourceName: source.name,
+                },
+              ],
+            },
+          }
+        : item)
+    );
   };
 
   // Aggregate Upcoming Dues from Loans & BNPL purchases
   const upcomingDues = useMemo<UpcomingDueItem[]>(() => {
-    const today = new Date();
+    const today = getLocalDateKey();
     const items: UpcomingDueItem[] = [];
 
     // 1. From Active Loans
     loans
       .filter(l => l.status === 'Active')
       .forEach(loan => {
-        const dueDateObj = new Date(`${loan.nextDueDate}T00:00:00Z`);
-        const diffTime = dueDateObj.getTime() - today.getTime();
-        const daysLeft = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const daysLeft = daysBetweenDateKeys(today, loan.nextDueDate);
 
         items.push({
           id: `due_loan_${loan.id}`,
@@ -665,18 +1032,27 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       .filter(e => e.paymentMethod === 'bnpl' && e.bnplDetails)
       .forEach(exp => {
         const details = exp.bnplDetails!;
-        const dueDateObj = new Date(`${details.firstDueDate}T00:00:00Z`);
-        const diffTime = dueDateObj.getTime() - today.getTime();
-        const daysLeft = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const payments = details.payments || [];
+        const paidCount = details.installmentsPaid ?? payments.length;
+        if (paidCount >= details.installments) return;
+        const totalPaid = payments.length > 0
+          ? payments.reduce((sum, payment) => addMoney(sum, payment.amount), 0)
+          : roundMoney(details.monthlyPayment * paidCount);
+        const dueDate = addMonthsToDateKey(details.firstDueDate, paidCount);
+        const amountDue = calculateBNPLInstallmentAmount(
+          details.totalAmount,
+          details.monthlyPayment,
+          totalPaid,
+        );
 
         items.push({
           id: `due_bnpl_${exp.id}`,
           title: exp.itemName,
           type: 'bnpl',
           provider: details.providerName,
-          amount: Math.round(details.monthlyPayment),
-          dueDate: details.firstDueDate,
-          daysLeft,
+          amount: amountDue,
+          dueDate,
+          daysLeft: daysBetweenDateKeys(today, dueDate),
           referenceId: exp.id,
         });
       });
@@ -695,6 +1071,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
     setLoans([]);
     setCurrentPeriodKeyState(getCurrentPeriodKey());
     setDesiredEmergencyFundTarget(null);
+    setEmergencyFundSourceId(null);
     setCreditLiabilities(0);
     setDebtLiabilities(0);
     setLentAmount(0);
@@ -704,7 +1081,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   // Export JSON
   const exportBackupJson = () => {
     const backupData = {
-      version: '2.0',
+      version: '3.0',
       exportedAt: new Date().toISOString(),
       fundSources,
       incomePlans,
@@ -713,6 +1090,12 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
       bnplAccounts,
       loans,
       currentPeriodKey,
+      hasCompletedOnboarding,
+      desiredEmergencyFundTarget,
+      emergencyFundSourceId,
+      creditLiabilities,
+      debtLiabilities,
+      lentAmount,
     };
     return JSON.stringify(backupData, null, 2);
   };
@@ -720,55 +1103,99 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
   // Import JSON
   const importBackupJson = (jsonStr: string): boolean => {
     try {
-      const data = JSON.parse(jsonStr);
-      if (data.fundSources && Array.isArray(data.fundSources)) setFundSources(data.fundSources);
-      if (data.incomePlans && Array.isArray(data.incomePlans)) setIncomePlans(data.incomePlans);
-      if (data.expenses && Array.isArray(data.expenses)) setExpenses(data.expenses);
-      if (data.wishlist && Array.isArray(data.wishlist)) setWishlist(data.wishlist);
-      if (data.bnplAccounts && Array.isArray(data.bnplAccounts)) setBnplAccounts(data.bnplAccounts);
-      if (data.loans && Array.isArray(data.loans)) setLoans(data.loans);
-      if (data.currentPeriodKey) setCurrentPeriodKeyState(data.currentPeriodKey);
+      const data: unknown = JSON.parse(jsonStr);
+      if (!isRecord(data)) return false;
+      const arrayFields = ['fundSources', 'incomePlans', 'expenses', 'wishlist', 'bnplAccounts', 'loans'];
+      if (arrayFields.some(field => data[field] !== undefined && !Array.isArray(data[field]))) return false;
+      if (data.currentPeriodKey !== undefined && typeof data.currentPeriodKey !== 'string') return false;
+      if (data.hasCompletedOnboarding !== undefined && typeof data.hasCompletedOnboarding !== 'boolean') return false;
+      for (const field of ['creditLiabilities', 'debtLiabilities', 'lentAmount']) {
+        if (data[field] !== undefined && (typeof data[field] !== 'number' || !Number.isFinite(data[field]))) {
+          return false;
+        }
+      }
+      if (
+        data.desiredEmergencyFundTarget !== undefined &&
+        data.desiredEmergencyFundTarget !== null &&
+        (typeof data.desiredEmergencyFundTarget !== 'number' || !Number.isFinite(data.desiredEmergencyFundTarget))
+      ) return false;
+      if (data.emergencyFundSourceId !== undefined && data.emergencyFundSourceId !== null &&
+        typeof data.emergencyFundSourceId !== 'string') return false;
+
+      if (Array.isArray(data.fundSources)) setFundSources(data.fundSources as FundSource[]);
+      if (Array.isArray(data.incomePlans)) setIncomePlans(data.incomePlans as IncomePlan[]);
+      if (Array.isArray(data.expenses)) setExpenses(data.expenses as Expense[]);
+      if (Array.isArray(data.wishlist)) setWishlist(data.wishlist as WishlistItem[]);
+      if (Array.isArray(data.bnplAccounts)) setBnplAccounts(data.bnplAccounts as BNPLAccount[]);
+      if (Array.isArray(data.loans)) setLoans(data.loans as Loan[]);
+      if (typeof data.currentPeriodKey === 'string') setCurrentPeriodKeyState(data.currentPeriodKey);
+      if (typeof data.hasCompletedOnboarding === 'boolean') setHasCompletedOnboarding(data.hasCompletedOnboarding);
+      if (data.desiredEmergencyFundTarget === null || typeof data.desiredEmergencyFundTarget === 'number') {
+        setDesiredEmergencyFundTarget(data.desiredEmergencyFundTarget);
+      }
+      if (data.emergencyFundSourceId === null || typeof data.emergencyFundSourceId === 'string') {
+        setEmergencyFundSourceId(data.emergencyFundSourceId);
+      }
+      if (typeof data.creditLiabilities === 'number') setCreditLiabilities(data.creditLiabilities);
+      if (typeof data.debtLiabilities === 'number') setDebtLiabilities(data.debtLiabilities);
+      if (typeof data.lentAmount === 'number') setLentAmount(data.lentAmount);
       return true;
-    } catch (err) {
-      console.error('Import failed', err);
+    } catch {
       return false;
     }
   };
 
   // Computed Aggregates
   const totalNetWorth = useMemo(() => {
-    return fundSources.reduce((sum, src) => sum + (src.balance || 0), 0);
+    return fundSources.reduce(
+      (sum, src) => addMoney(sum, src.type === 'credit_card' ? -src.balance : src.balance || 0),
+      0,
+    );
   }, [fundSources]);
 
   const totalPeriodIncome = useMemo(() => {
-    return currentIncomePlan.totalIncome || (currentIncomePlan.salary + currentIncomePlan.additionalIncome);
+    return addMoney(
+      currentIncomePlan.salary,
+      currentIncomePlan.additionalIncome,
+    );
   }, [currentIncomePlan]);
 
   const totalPeriodExpenses = useMemo(() => {
     return expenses
-      .filter(exp => exp.date.startsWith(currentPeriodKey))
-      .reduce((sum, exp) => sum + exp.amount, 0);
+      .filter(exp => exp.date.startsWith(currentPeriodKey) && exp.category !== 'Savings & Investments')
+      .reduce((sum, exp) => addMoney(sum, exp.amount), 0);
+  }, [expenses, currentPeriodKey]);
+
+  const totalPeriodSaved = useMemo(() => {
+    return expenses
+      .filter(exp => exp.date.startsWith(currentPeriodKey) && exp.category === 'Savings & Investments')
+      .reduce((sum, exp) => addMoney(sum, exp.amount), 0);
   }, [expenses, currentPeriodKey]);
 
   const totalPeriodRemaining = useMemo(() => {
-    return totalPeriodIncome - totalPeriodExpenses;
-  }, [totalPeriodIncome, totalPeriodExpenses]);
+    return roundMoney(totalPeriodIncome - totalPeriodExpenses - totalPeriodSaved);
+  }, [totalPeriodIncome, totalPeriodExpenses, totalPeriodSaved]);
 
   const savingsRate = useMemo(() => {
     if (totalPeriodIncome <= 0) return 0;
-    const netSavings = totalPeriodIncome - totalPeriodExpenses;
-    return Math.round((netSavings / totalPeriodIncome) * 100);
-  }, [totalPeriodIncome, totalPeriodExpenses]);
+    return Math.round((totalPeriodSaved / totalPeriodIncome) * 100);
+  }, [totalPeriodIncome, totalPeriodSaved]);
 
   const totalOutstandingLoans = useMemo(() => {
     return loans
       .filter(l => l.status === 'Active')
-      .reduce((sum, l) => sum + l.remainingBalance, 0);
+      .reduce((sum, l) => addMoney(sum, l.remainingBalance), 0);
   }, [loans]);
 
   const totalBNPLUsed = useMemo(() => {
-    return bnplAccounts.reduce((sum, b) => sum + b.usedAmount, 0);
+    return bnplAccounts.reduce((sum, b) => addMoney(sum, b.usedAmount), 0);
   }, [bnplAccounts]);
+
+  const totalCreditCardBalance = useMemo(() => {
+    return fundSources
+      .filter(source => source.type === 'credit_card')
+      .reduce((sum, source) => addMoney(sum, source.balance), 0);
+  }, [fundSources]);
 
   return (
     <FinanceContext.Provider
@@ -784,6 +1211,11 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         upcomingDues,
         theme,
         hasCompletedOnboarding,
+        isFinanceDataLoading,
+        financeDataError,
+        financeDataSaveError,
+        retryFinanceData,
+        flushFinanceData,
         setTheme,
         toggleTheme,
         completeOnboarding,
@@ -793,6 +1225,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         updateFundSourceBalance,
         editFundSource,
         deleteFundSource,
+        transferFunds,
         addExpense,
         deleteExpense,
         saveIncomePlan,
@@ -806,6 +1239,7 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         editLoan,
         deleteLoan,
         payLoanInstallment,
+        payBNPLInstallment,
         pendingExpensePrefill,
         setPendingExpensePrefill,
         isAddExpenseOpen,
@@ -816,11 +1250,15 @@ export const FinanceProvider: React.FC<{ children: ReactNode }> = ({ children })
         totalNetWorth,
         totalPeriodIncome,
         totalPeriodExpenses,
+        totalPeriodSaved,
         totalPeriodRemaining,
         savingsRate,
         totalOutstandingLoans,
         totalBNPLUsed,
+        totalCreditCardBalance,
         desiredEmergencyFundTarget,
+        emergencyFundSourceId,
+        setEmergencyFundSourceId,
         setDesiredEmergencyFundTarget,
         creditLiabilities,
         setCreditLiabilities,

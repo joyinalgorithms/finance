@@ -92,7 +92,9 @@ export const UpcomingDuesWidget: React.FC<UpcomingDuesWidgetProps> = ({ onNaviga
                         ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
                         : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
                     }`}>
-                      {item.daysLeft <= 0
+                      {item.daysLeft < 0
+                        ? `Overdue ${Math.abs(item.daysLeft)}d`
+                        : item.daysLeft === 0
                         ? 'Due Today!'
                         : item.daysLeft === 1
                         ? 'Due Tomorrow'

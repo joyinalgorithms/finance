@@ -10,17 +10,17 @@ import {
   ArrowRightLeft,
   Check,
   X,
-  Wifi,
   Sparkles,
   Upload,
   Image as ImageIcon,
-  HelpCircle
+  HelpCircle,
 } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { FundSource, FundSourceType } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
+import { roundMoney } from '../../utils/financeMath';
+import { BANK_CARD_ASSETS, getBankCardImageUrl } from '../../data/bankAssets';
 import { ConfirmModal } from '../common/ConfirmModal';
-import { BankLogo } from '../common/BankLogos';
 
 // Preset luxury card background textures / gradients for fallback or instant customization
 const CARD_TEXTURES = {
@@ -53,8 +53,20 @@ const CardSurfaceBackground: React.FC<CardSurfaceBackgroundProps> = ({
 
   const candidateUrls = useMemo(() => {
     const list: string[] = [];
-    if (customUrl && customUrl.trim()) {
-      list.push(customUrl.trim());
+    const bankImageUrl = getBankCardImageUrl(sourceId, sourceName);
+    const customImageUrl = customUrl?.trim();
+    if (customImageUrl) {
+      const matchingBankImageUrls = bankImageUrl
+        ? [bankImageUrl, bankImageUrl.replace(/\.png$/i, '.svg')]
+        : [];
+      if (bankImageUrl && matchingBankImageUrls.includes(customImageUrl)) {
+        list.push(bankImageUrl);
+      } else {
+        list.push(customImageUrl);
+      }
+    }
+    if (bankImageUrl) {
+      list.push(bankImageUrl);
     }
     // Static assets in /public/cards/
     list.push(`/cards/${sourceId}.png`);
@@ -68,7 +80,7 @@ const CardSurfaceBackground: React.FC<CardSurfaceBackgroundProps> = ({
     list.push(`/cards/${sourceId}.jpg`);
     list.push(`/cards/${cleanKey}.jpg`);
     return Array.from(new Set(list));
-  }, [customUrl, sourceId, cleanKey]);
+  }, [customUrl, sourceId, sourceName, cleanKey]);
 
   const activeSrc = candidateUrls[triedIndex];
 
@@ -101,9 +113,10 @@ export const AccountsView: React.FC = () => {
     addFundSource,
     editFundSource,
     deleteFundSource,
-    updateFundSourceBalance,
+    transferFunds,
     totalNetWorth,
   } = useFinance();
+  const assetFundSources = fundSources.filter(source => source.type !== 'credit_card');
 
   // Add / Edit Account modal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -113,6 +126,8 @@ export const AccountsView: React.FC = () => {
   const [name, setName] = useState('');
   const [type, setType] = useState<FundSourceType>('bank');
   const [balanceStr, setBalanceStr] = useState('');
+  const [creditLimitStr, setCreditLimitStr] = useState('');
+  const [formError, setFormError] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [color, setColor] = useState('#007DFE');
   const [cardImageUrl, setCardImageUrl] = useState('');
@@ -124,15 +139,19 @@ export const AccountsView: React.FC = () => {
   const [transferToId, setTransferToId] = useState('');
   const [transferAmount, setTransferAmount] = useState('');
   const [transferSuccess, setTransferSuccess] = useState(false);
+  const [transferError, setTransferError] = useState('');
 
   // Delete modal
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
 
   const openAddModal = () => {
     setEditingSource(null);
     setName('');
     setType('bank');
     setBalanceStr('');
+    setCreditLimitStr('');
+    setFormError('');
     setAccountNumber('');
     setColor('#007DFE');
     setCardImageUrl('');
@@ -145,6 +164,8 @@ export const AccountsView: React.FC = () => {
     setName(src.name);
     setType(src.type);
     setBalanceStr(String(src.balance));
+    setCreditLimitStr(src.creditLimit === undefined ? '' : String(src.creditLimit));
+    setFormError('');
     setAccountNumber(src.accountNumber || '');
     setColor(src.color || '#007DFE');
     setCardImageUrl(src.cardImageUrl || '');
@@ -154,52 +175,72 @@ export const AccountsView: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    const balanceNum = parseFloat(balanceStr) || 0;
-
-    if (editingSource) {
-      editFundSource(editingSource.id, {
-        name: name.trim(),
-        type,
-        balance: balanceNum,
-        accountNumber: accountNumber.trim() || undefined,
-        color,
-        cardImageUrl: cardImageUrl.trim() || undefined,
-        cardSkin,
-      });
-    } else {
-      addFundSource({
-        name: name.trim(),
-        type,
-        balance: balanceNum,
-        currency: 'PHP',
-        accountNumber: accountNumber.trim() || undefined,
-        color,
-        cardImageUrl: cardImageUrl.trim() || undefined,
-        cardSkin,
-        isPreset: false,
-      });
+    if (!name.trim()) {
+      setFormError('Enter an account name.');
+      return;
     }
-    setIsModalOpen(false);
+    const balanceNum = roundMoney(Number(balanceStr));
+    const creditLimitNum = roundMoney(Number(creditLimitStr));
+    if (!Number.isFinite(balanceNum) || balanceNum < 0) {
+      setFormError('Enter a valid, non-negative balance.');
+      return;
+    }
+    if (type === 'credit_card') {
+      if (!Number.isFinite(creditLimitNum) || creditLimitNum <= 0) {
+        setFormError('Enter a credit limit greater than zero.');
+        return;
+      }
+      if (balanceNum > creditLimitNum) {
+        setFormError('The outstanding balance cannot exceed the credit limit.');
+        return;
+      }
+    }
+
+    try {
+      if (editingSource) {
+        editFundSource(editingSource.id, {
+          name: name.trim(),
+          type,
+          balance: balanceNum,
+          creditLimit: type === 'credit_card' ? creditLimitNum : undefined,
+          accountNumber: accountNumber.trim() || undefined,
+          color,
+          cardImageUrl: cardImageUrl.trim() || undefined,
+          cardSkin,
+        });
+      } else {
+        addFundSource({
+          name: name.trim(),
+          type,
+          balance: balanceNum,
+          creditLimit: type === 'credit_card' ? creditLimitNum : undefined,
+          currency: 'PHP',
+          accountNumber: accountNumber.trim() || undefined,
+          color,
+          cardImageUrl: cardImageUrl.trim() || undefined,
+          cardSkin,
+          isPreset: false,
+        });
+      }
+      setIsModalOpen(false);
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Unable to save this account.');
+    }
   };
 
   const handleTransfer = (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = parseFloat(transferAmount) || 0;
-    if (amount <= 0 || !transferFromId || !transferToId || transferFromId === transferToId) return;
-
-    const fromSrc = fundSources.find(f => f.id === transferFromId);
-    const toSrc = fundSources.find(f => f.id === transferToId);
-
-    if (fromSrc && toSrc) {
-      updateFundSourceBalance(fromSrc.id, fromSrc.balance - amount);
-      updateFundSourceBalance(toSrc.id, toSrc.balance + amount);
+    try {
+      transferFunds(transferFromId, transferToId, Number(transferAmount));
+      setTransferError('');
       setTransferSuccess(true);
       setTimeout(() => {
         setTransferSuccess(false);
         setIsTransferOpen(false);
         setTransferAmount('');
       }, 1200);
+    } catch (cause) {
+      setTransferError(cause instanceof Error ? cause.message : 'Unable to complete the transfer.');
     }
   };
 
@@ -215,20 +256,25 @@ export const AccountsView: React.FC = () => {
             Fund Sources & Cards
           </h1>
           <p className="text-xs sm:text-sm text-zinc-500 mt-1">
-            Visual card mockups showing current liquid balances across all connected banks and digital wallets.
+            Track bank balances, e-wallets, cash, and credit-card debt separately.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            disabled={assetFundSources.length === 0 || fundSources.length < 2}
             onClick={() => {
-              if (fundSources.length >= 2) {
-                setTransferFromId(fundSources[0].id);
-                setTransferToId(fundSources[1].id);
+              const defaultFrom = assetFundSources[0];
+              const defaultTo = fundSources.find(source => source.id !== defaultFrom?.id);
+              if (defaultFrom && defaultTo) {
+                setTransferFromId(defaultFrom.id);
+                setTransferToId(defaultTo.id);
+                setTransferError('');
+                setTransferAmount('');
                 setIsTransferOpen(true);
               }
             }}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white bg-zinc-100 dark:bg-zinc-800 rounded-lg transition-colors"
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white bg-zinc-100 dark:bg-zinc-800 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ArrowRightLeft className="w-3.5 h-3.5" />
             <span>Transfer Funds</span>
@@ -246,13 +292,13 @@ export const AccountsView: React.FC = () => {
       {/* Aggregate Liquid Net Worth Strip */}
       <div className="p-6 rounded-2xl bg-zinc-900 text-white dark:bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-xs text-zinc-400 font-medium">Total Liquid Net Worth Across All Accounts</span>
+          <span className="text-xs text-zinc-400 font-medium">Account Net Worth (Assets Less Card Balances)</span>
           <div className="text-3xl font-bold font-mono tabular-nums mt-1 text-white">
             {formatCurrency(totalNetWorth)}
           </div>
         </div>
         <div className="text-xs text-zinc-400 font-mono">
-          {fundSources.length} Connected Accounts & Cards
+          {fundSources.length} Accounts & Cards
         </div>
       </div>
 
@@ -260,6 +306,8 @@ export const AccountsView: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {fundSources.map(source => {
           const skinGradient = CARD_TEXTURES[source.cardSkin || 'navy'];
+          const isCreditCard = source.type === 'credit_card';
+          const availableCredit = Math.max(0, roundMoney((source.creditLimit || 0) - source.balance));
 
           return (
             <div
@@ -279,48 +327,22 @@ export const AccountsView: React.FC = () => {
                 {/* Geometric Card Sheen */}
                 <div className="absolute inset-0 bg-radial-at-tr from-white/10 via-transparent to-black/60 pointer-events-none" />
 
-                {/* Scrim Overlay for Clean Typography Legibility */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/30 backdrop-blur-[0.5px]" />
+                {/* Darken the bottom edge so the balance remains readable over card artwork. */}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
 
-                {/* Foreground Card Content Overlaid (Clean, uncluttered, no card number or network logos) */}
-                <div className="relative h-full p-5 flex flex-col justify-between text-white select-none">
-                  {/* Top Bar: Bank Logo & Name + Contactless Symbol */}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <BankLogo id={source.id} name={source.name} size="sm" />
-                      <div>
-                        <div className="text-sm font-bold tracking-wide text-white drop-shadow-sm leading-tight">
-                          {source.name}
-                        </div>
-                        <div className="text-[10px] text-zinc-300 font-mono uppercase tracking-wider">
-                          {source.type === 'ewallet' ? 'Digital Wallet' : source.type === 'cash' ? 'Cash Stash' : 'Bank Account'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <Wifi className="w-4 h-4 text-zinc-300 rotate-90 opacity-80" />
-                    </div>
-                  </div>
-
-                  {/* Middle Row: Gold Chip & Contactless Accent */}
-                  <div className="flex items-center my-auto">
-                    {/* Realistic EMV Metallic Gold Chip */}
-                    <div className="w-10 h-7 rounded-md bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-600 border border-amber-300/60 shadow-xs flex items-center justify-center relative overflow-hidden">
-                      <div className="w-full h-[1px] bg-amber-700/50" />
-                      <div className="absolute w-[1px] h-full bg-amber-700/50" />
-                      <div className="absolute w-3 h-3 rounded-xs border border-amber-800/40" />
-                    </div>
-                  </div>
-
-                  {/* Bottom Row: Large Available Balance */}
+                <div className="relative h-full p-5 flex flex-col justify-end text-white select-none">
                   <div>
-                    <div className="text-[10px] uppercase font-mono tracking-wider text-zinc-400">
-                      Available Balance
+                    <div className="text-[10px] uppercase font-mono tracking-wider text-zinc-300">
+                      {isCreditCard ? 'Outstanding Balance' : 'Available Balance'}
                     </div>
                     <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-white drop-shadow-md mt-0.5">
                       {formatCurrency(source.balance)}
                     </div>
+                    {isCreditCard && (
+                      <div className="mt-1 text-[10px] font-mono text-zinc-300">
+                        {formatCurrency(availableCredit)} available of {formatCurrency(source.creditLimit || 0)}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -328,7 +350,13 @@ export const AccountsView: React.FC = () => {
               {/* Card Controls Strip below the physical card */}
               <div className="flex items-center justify-between px-1 text-xs text-zinc-500">
                 <span className="font-mono text-[11px] text-zinc-400">
-                  {source.type === 'ewallet' ? 'E-Wallet' : source.type === 'cash' ? 'Cash' : 'Bank'}
+                  {isCreditCard
+                    ? 'Credit Card'
+                    : source.type === 'ewallet'
+                      ? 'E-Wallet'
+                      : source.type === 'cash'
+                        ? 'Cash'
+                        : 'Bank'}
                 </span>
 
                 <div className="flex items-center gap-2">
@@ -343,7 +371,10 @@ export const AccountsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDeleteTargetId(source.id)}
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeleteTargetId(source.id);
+                    }}
                     className="p-1.5 hover:text-red-600 dark:hover:text-red-400 transition-colors"
                     title="Delete fund source"
                   >
@@ -374,12 +405,12 @@ export const AccountsView: React.FC = () => {
             <form onSubmit={handleSave} className="space-y-4 text-xs">
               <div>
                 <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                  Institution Name *
+                  Account / Card Name *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. MariBank, Maya, BDO, Seabank"
+                  placeholder="e.g. MariBank Debit or MariBank Credit Card"
                   value={name}
                   onChange={e => setName(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
@@ -393,18 +424,22 @@ export const AccountsView: React.FC = () => {
                   </label>
                   <select
                     value={type}
-                    onChange={e => setType(e.target.value as FundSourceType)}
+                    onChange={e => {
+                      setType(e.target.value as FundSourceType);
+                      setFormError('');
+                    }}
                     className="w-full px-2.5 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
                   >
                     <option value="bank">Bank</option>
                     <option value="ewallet">E-Wallet</option>
                     <option value="cash">Cash Stash</option>
+                    <option value="credit_card">Credit Card</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Balance (₱) *
+                    {type === 'credit_card' ? 'Outstanding Balance (₱) *' : 'Balance (₱) *'}
                   </label>
                   <input
                     type="text"
@@ -417,6 +452,32 @@ export const AccountsView: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {type === 'credit_card' && (
+                <div>
+                  <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                    Credit Limit (₱) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    placeholder="e.g. 50000.00"
+                    value={creditLimitStr}
+                    onChange={e => setCreditLimitStr(e.target.value.replace(/[^0-9.]/g, ''))}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums text-right bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    The outstanding balance is what you currently owe on this card.
+                  </p>
+                </div>
+              )}
+
+              {formError && (
+                <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                  {formError}
+                </p>
+              )}
 
               <div>
                 <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
@@ -457,7 +518,7 @@ export const AccountsView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
-                    placeholder="/cards/maribank.png or web URL"
+                    placeholder="/cards/maribank.svg or web URL"
                     value={cardImageUrl}
                     onChange={e => setCardImageUrl(e.target.value)}
                     className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
@@ -488,16 +549,9 @@ export const AccountsView: React.FC = () => {
                 {/* Preset suggestions */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <span className="text-[10px] text-zinc-400">Quick path:</span>
-                  {[
-                    { label: 'MariBank', path: '/cards/maribank.png' },
-                    { label: 'Landbank', path: '/cards/landbank.png' },
-                    { label: 'GCash', path: '/cards/gcash.png' },
-                    { label: 'Maya', path: '/cards/maya.png' },
-                    { label: 'BDO', path: '/cards/bdo.png' },
-                    { label: 'Metrobank', path: '/cards/metrobank.png' },
-                  ].map(preset => (
+                  {BANK_CARD_ASSETS.map(preset => (
                     <button
-                      key={preset.path}
+                      key={preset.id}
                       type="button"
                       onClick={() => setCardImageUrl(preset.path)}
                       className="px-2 py-0.5 text-[10px] font-mono bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded text-zinc-700 dark:text-zinc-300 transition-colors"
@@ -510,7 +564,7 @@ export const AccountsView: React.FC = () => {
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-start gap-1.5 mt-1 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-700/60">
                   <HelpCircle className="w-3.5 h-3.5 shrink-0 text-zinc-400 mt-0.5" />
                   <span>
-                    <strong>Inserting in Code:</strong> Place your image files in <code className="bg-zinc-200 dark:bg-zinc-700 px-1 py-0.5 rounded text-[10px]">/public/cards/</code> (e.g. <code className="bg-zinc-200 dark:bg-zinc-700 px-1 py-0.5 rounded text-[10px]">maribank.png</code>). They automatically appear on the physical cards and deploy directly to Vercel!
+                    <strong>Card art:</strong> Preset images in <code className="bg-zinc-200 dark:bg-zinc-700 px-1 py-0.5 rounded text-[10px]">/public/cards/</code> are matched by bank name. Upload or enter a URL for custom artwork.
                   </span>
                 </div>
               </div>
@@ -547,10 +601,10 @@ export const AccountsView: React.FC = () => {
             </button>
 
             <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100 mb-1">
-              Transfer Funds Between Accounts
+              Transfer Funds or Pay a Credit Card
             </h3>
             <p className="text-xs text-zinc-500 mb-4">
-              Move money between your connected accounts without counting as an expense.
+              Transfers are not new expenses. Paying a credit card reduces the amount you owe.
             </p>
 
             {transferSuccess ? (
@@ -566,10 +620,16 @@ export const AccountsView: React.FC = () => {
                   </label>
                   <select
                     value={transferFromId}
-                    onChange={e => setTransferFromId(e.target.value)}
+                    onChange={e => {
+                      const nextFromId = e.target.value;
+                      setTransferFromId(nextFromId);
+                      if (transferToId === nextFromId) {
+                        setTransferToId(fundSources.find(source => source.id !== nextFromId)?.id || '');
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
                   >
-                    {fundSources.map(s => (
+                    {assetFundSources.map(s => (
                       <option key={s.id} value={s.id}>
                         {s.name} ({formatCurrency(s.balance)})
                       </option>
@@ -579,16 +639,18 @@ export const AccountsView: React.FC = () => {
 
                 <div>
                   <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Transfer To
+                    Transfer To / Credit Card to Pay
                   </label>
                   <select
                     value={transferToId}
                     onChange={e => setTransferToId(e.target.value)}
                     className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
                   >
-                    {fundSources.map(s => (
+                    {fundSources.filter(source => source.id !== transferFromId).map(s => (
                       <option key={s.id} value={s.id} disabled={s.id === transferFromId}>
-                        {s.name} ({formatCurrency(s.balance)})
+                        {s.type === 'credit_card'
+                          ? `${s.name} (${formatCurrency(s.balance)} owed)`
+                          : `${s.name} (${formatCurrency(s.balance)})`}
                       </option>
                     ))}
                   </select>
@@ -608,6 +670,12 @@ export const AccountsView: React.FC = () => {
                     className="w-full px-3 py-2 text-sm font-mono tabular-nums text-right bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
                   />
                 </div>
+
+                {transferError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                    {transferError}
+                  </p>
+                )}
 
                 <div className="flex items-center justify-end gap-3 pt-3 border-t border-zinc-100 dark:border-zinc-800">
                   <button
@@ -634,15 +702,27 @@ export const AccountsView: React.FC = () => {
       <ConfirmModal
         isOpen={deleteTargetId !== null}
         title="Remove Fund Source"
-        message="Are you sure you want to remove this account? It will no longer appear as an available payment option in expenses."
-        confirmLabel="Remove Account"
+        message={deleteError || 'Are you sure you want to remove this account? It will no longer appear as an available payment option in expenses.'}
+        confirmLabel={deleteError ? 'Close' : 'Remove Account'}
         onConfirm={() => {
-          if (deleteTargetId) {
-            deleteFundSource(deleteTargetId);
+          if (deleteError) {
             setDeleteTargetId(null);
+            setDeleteError('');
+            return;
+          }
+          if (deleteTargetId) {
+            try {
+              deleteFundSource(deleteTargetId);
+              setDeleteTargetId(null);
+            } catch (cause) {
+              setDeleteError(cause instanceof Error ? cause.message : 'Unable to remove this account.');
+            }
           }
         }}
-        onCancel={() => setDeleteTargetId(null)}
+        onCancel={() => {
+          setDeleteTargetId(null);
+          setDeleteError('');
+        }}
       />
     </div>
   );

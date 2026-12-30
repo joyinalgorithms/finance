@@ -1,6 +1,7 @@
 import React from 'react';
 import { Scale, ArrowUpRight, ArrowDownRight, Users } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatters';
+import { addMoney, roundMoney } from '../../utils/financeMath';
 
 interface DebtCreditLentWidgetProps {
   debt?: number;
@@ -13,8 +14,8 @@ export const DebtCreditLentWidget: React.FC<DebtCreditLentWidgetProps> = ({
   credit = 0,
   lent = 0,
 }) => {
-  const totalLiabilities = debt + credit;
-  const netLiability = totalLiabilities - lent;
+  const totalLiabilities = addMoney(debt, credit);
+  const netLiability = roundMoney(totalLiabilities - lent);
   const lentCoverage = totalLiabilities > 0 ? Math.round((lent / totalLiabilities) * 100) : 0;
 
   // Visual bar max scale (₱8,000 reference)
@@ -31,7 +32,7 @@ export const DebtCreditLentWidget: React.FC<DebtCreditLentWidgetProps> = ({
             <span>Debt, Lent & Credit Ratio</span>
           </h3>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Compare what you owe against money expected back
+            Loans, credit-card balances, BNPL, and other liabilities are included.
           </p>
         </div>
 

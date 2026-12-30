@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Check, CreditCard, Banknote, Sparkles, AlertCircle, ShoppingBag, Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { ExpenseCategory, PaymentMethod } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
+import { addMonthsToDateKey, getLocalDateKey, roundMoney } from '../../utils/financeMath';
 
 const CATEGORIES: ExpenseCategory[] = [
   'Food & Dining',
@@ -29,6 +30,8 @@ export const AddExpenseModal: React.FC = () => {
     setPendingExpensePrefill,
     fundSources,
     currentIncomePlan,
+    incomePlans,
+    currentPeriodKey,
     wishlist,
     bnplAccounts,
     addBNPLAccount,
@@ -38,21 +41,30 @@ export const AddExpenseModal: React.FC = () => {
   const [itemName, setItemName] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<ExpenseCategory>('Food & Dining');
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getLocalDateKey);
   const [fundSourceId, setFundSourceId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [allocationId, setAllocationId] = useState('');
   const [notes, setNotes] = useState('');
   const [linkedWishlistId, setLinkedWishlistId] = useState<string | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInProgress = useRef(false);
 
   // BNPL specific fields
   const [selectedBnplId, setSelectedBnplId] = useState('');
   const [installments, setInstallments] = useState(3);
-  const [bnplDueDate, setBnplDueDate] = useState(() => '2026-11-05');
+  const [bnplDueDate, setBnplDueDate] = useState(() => addMonthsToDateKey(getLocalDateKey(), 1));
   const [showAddBnplInline, setShowAddBnplInline] = useState(false);
   const [newBnplProvider, setNewBnplProvider] = useState('');
   const [newBnplLimit, setNewBnplLimit] = useState('20000');
+  const expensePeriodKey = date.slice(0, 7);
+  const expenseIncomePlan = incomePlans.find(plan => plan.periodKey === expensePeriodKey)
+    || (expensePeriodKey === currentPeriodKey ? currentIncomePlan : undefined);
+  const expenseAllocations = expenseIncomePlan?.allocations || [];
+  const cashFundSources = fundSources.filter(source => source.type !== 'credit_card');
+  const creditCardSources = fundSources.filter(source => source.type === 'credit_card');
+  const paymentSources = paymentMethod === 'credit' ? creditCardSources : cashFundSources;
 
   useEffect(() => {
     if (isAddExpenseOpen) {
@@ -70,7 +82,7 @@ export const AddExpenseModal: React.FC = () => {
         setItemName('');
         setAmount('');
         setCategory('Food & Dining');
-        setDate(new Date().toISOString().split('T')[0]);
+        setDate(getLocalDateKey());
         setPaymentMethod('cash');
         setNotes('');
         setLinkedWishlistId(undefined);
@@ -79,20 +91,32 @@ export const AddExpenseModal: React.FC = () => {
       if (!fundSourceId && fundSources.length > 0) {
         setFundSourceId(fundSources[0].id);
       }
-      if (!allocationId && currentIncomePlan.allocations.length > 0) {
-        setAllocationId(currentIncomePlan.allocations[0].id);
-      }
       if (!selectedBnplId && bnplAccounts.length > 0) {
         setSelectedBnplId(bnplAccounts[0].id);
       }
       setErrorMsg('');
       setShowAddBnplInline(false);
     }
-  }, [isAddExpenseOpen, pendingExpensePrefill, fundSources, currentIncomePlan, bnplAccounts]);
+  }, [isAddExpenseOpen, pendingExpensePrefill, fundSources, bnplAccounts]);
+
+  useEffect(() => {
+    if (paymentMethod !== 'bnpl' && !paymentSources.some(source => source.id === fundSourceId)) {
+      setFundSourceId(paymentSources[0]?.id || '');
+    }
+  }, [paymentMethod, fundSourceId, paymentSources]);
+
+  useEffect(() => {
+    if (!isAddExpenseOpen) return;
+    if (!expenseAllocations.some(allocation => allocation.id === allocationId)) {
+      setAllocationId(expenseAllocations[0]?.id || '');
+    }
+  }, [isAddExpenseOpen, expenseAllocations, allocationId]);
 
   if (!isAddExpenseOpen) return null;
 
   const handleClose = () => {
+    submitInProgress.current = false;
+    setIsSubmitting(false);
     setIsAddExpenseOpen(false);
     setPendingExpensePrefill(null);
   };
@@ -115,17 +139,20 @@ export const AddExpenseModal: React.FC = () => {
     }
   };
 
-  const selectedSource = fundSources.find(f => f.id === fundSourceId);
-  const selectedAllocation = currentIncomePlan.allocations.find(a => a.id === allocationId);
+  const selectedSource = paymentSources.find(f => f.id === fundSourceId);
   const selectedBnplAccount = bnplAccounts.find(b => b.id === selectedBnplId);
 
   const numAmount = parseFloat(amount) || 0;
-  const monthlyBnplAmount = installments > 0 ? numAmount / installments : numAmount;
+  const monthlyBnplAmount = installments > 0 ? roundMoney(numAmount / installments) : numAmount;
 
   const handleCreateBnplInline = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBnplProvider.trim()) return;
-    const limit = parseFloat(newBnplLimit) || 15000;
+    const limit = roundMoney(Number(newBnplLimit));
+    if (!Number.isFinite(limit) || limit <= 0) {
+      setErrorMsg('Enter a BNPL credit limit greater than zero.');
+      return;
+    }
     addBNPLAccount({
       providerName: newBnplProvider.trim(),
       creditLimit: limit,
@@ -141,6 +168,7 @@ export const AddExpenseModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInProgress.current) return;
 
     if (!itemName.trim()) {
       setErrorMsg('Please enter an item name');
@@ -154,43 +182,54 @@ export const AddExpenseModal: React.FC = () => {
       setErrorMsg('Please select a fund source to subtract from');
       return;
     }
+    if (paymentMethod === 'credit' && !creditCardSources.some(source => source.id === fundSourceId)) {
+      setErrorMsg('Please select a credit-card account. Add one from Fund Sources & Cards if needed.');
+      return;
+    }
     if (paymentMethod === 'bnpl' && !selectedBnplId) {
       setErrorMsg('Please select a Buy Now Pay Later account');
       return;
     }
-    if (!allocationId) {
+    const allocObj = expenseAllocations.find(a => a.id === allocationId);
+    if (expenseAllocations.length > 0 && !allocObj) {
       setErrorMsg('Please select a budget allocation bucket');
       return;
     }
 
-    const sourceObj = fundSources.find(s => s.id === fundSourceId) || fundSources[0];
-    const allocObj = currentIncomePlan.allocations.find(a => a.id === allocationId);
+    const sourceObj = paymentSources.find(s => s.id === fundSourceId);
 
     const bnplDetails = paymentMethod === 'bnpl' && selectedBnplAccount ? {
       bnplAccountId: selectedBnplAccount.id,
       providerName: selectedBnplAccount.providerName,
-      totalAmount: numAmount,
+      totalAmount: roundMoney(numAmount),
       installments,
       monthlyPayment: monthlyBnplAmount,
       firstDueDate: bnplDueDate,
     } : undefined;
 
-    addExpense({
-      itemName: itemName.trim(),
-      amount: numAmount,
-      category,
-      date,
-      fundSourceId: sourceObj?.id || 'cash',
-      fundSourceName: sourceObj?.name || 'Cash',
-      paymentMethod,
-      allocationId,
-      allocationName: allocObj?.name || 'General Allocation',
-      notes: notes.trim() || undefined,
-      linkedWishlistId,
-      bnplDetails,
-    });
-
-    handleClose();
+    submitInProgress.current = true;
+    setIsSubmitting(true);
+    try {
+      addExpense({
+        itemName: itemName.trim(),
+        amount: roundMoney(numAmount),
+        category,
+        date,
+        fundSourceId: sourceObj?.id || 'cash',
+        fundSourceName: sourceObj?.name || 'Cash',
+        paymentMethod,
+        allocationId: allocObj?.id || 'unallocated',
+        allocationName: allocObj?.name || 'Unallocated',
+        notes: notes.trim() || undefined,
+        linkedWishlistId,
+        bnplDetails,
+      });
+      handleClose();
+    } catch (cause) {
+      submitInProgress.current = false;
+      setIsSubmitting(false);
+      setErrorMsg(cause instanceof Error ? cause.message : 'Unable to record this expense.');
+    }
   };
 
   const availableWishlist = wishlist.filter(w => w.status !== 'Purchased' || w.id === linkedWishlistId);
@@ -459,15 +498,17 @@ export const AddExpenseModal: React.FC = () => {
               )}
             </div>
           ) : (
-            /* Fund Source Picker for Cash/Debit */
+            /* Account picker for Cash/Debit or Credit Card */
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  {paymentMethod === 'credit' ? 'Linked Credit Card Account' : 'Fund Source Account (Subtracting From) *'}
+                  {paymentMethod === 'credit' ? 'Credit Card Account *' : 'Cash / Debit Account (Subtracting From) *'}
                 </label>
                 {selectedSource && (
                   <span className="text-xs font-mono tabular-nums text-zinc-500">
-                    {formatCurrency(selectedSource.balance)} available
+                    {paymentMethod === 'credit'
+                      ? `${formatCurrency(Math.max(0, (selectedSource.creditLimit || 0) - selectedSource.balance))} available credit`
+                      : `${formatCurrency(selectedSource.balance)} available`}
                   </span>
                 )}
               </div>
@@ -476,12 +517,19 @@ export const AddExpenseModal: React.FC = () => {
                 onChange={e => setFundSourceId(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
               >
-                {fundSources.map(fs => (
+                {paymentSources.map(fs => (
                   <option key={fs.id} value={fs.id}>
-                    {fs.name} ({formatCurrency(fs.balance)} available)
+                    {paymentMethod === 'credit'
+                      ? `${fs.name} (${formatCurrency(Math.max(0, (fs.creditLimit || 0) - fs.balance))} available credit)`
+                      : `${fs.name} (${formatCurrency(fs.balance)} available)`}
                   </option>
                 ))}
               </select>
+              {paymentMethod === 'credit' && creditCardSources.length === 0 && (
+                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  No credit-card accounts yet. Add one in Fund Sources & Cards before recording a credit purchase.
+                </p>
+              )}
             </div>
           )}
 
@@ -506,19 +554,25 @@ export const AddExpenseModal: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                Budget Allocation Bucket *
+                Budget Allocation Bucket
               </label>
-              <select
-                value={allocationId}
-                onChange={e => setAllocationId(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
-              >
-                {currentIncomePlan.allocations.map(alloc => (
-                  <option key={alloc.id} value={alloc.id}>
-                    {alloc.name} ({alloc.percentage}%)
-                  </option>
-                ))}
-              </select>
+              {expenseAllocations.length > 0 ? (
+                <select
+                  value={allocationId}
+                  onChange={e => setAllocationId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden"
+                >
+                  {expenseAllocations.map(alloc => (
+                    <option key={alloc.id} value={alloc.id}>
+                      {alloc.name} ({alloc.percentage}%)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800">
+                  No saved budget plan for this month. This expense will be recorded as unallocated.
+                </p>
+              )}
             </div>
           </div>
 
@@ -547,9 +601,10 @@ export const AddExpenseModal: React.FC = () => {
             </button>
             <button
               type="submit"
+              disabled={isSubmitting}
               className="px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-100 rounded-lg transition-colors shadow-xs"
             >
-              Record {paymentMethod === 'bnpl' ? 'BNPL Plan' : 'Expense'}
+              {isSubmitting ? 'Recording…' : `Record ${paymentMethod === 'bnpl' ? 'BNPL Plan' : 'Expense'}`}
             </button>
           </div>
         </form>

@@ -104,8 +104,3 @@ Open the Vite URL printed in the second terminal (usually `http://localhost:5173
 - **Credit Card Spending**: Payment method choices show only matching accounts. Purchases reduce available credit and increase the outstanding card balance; card payments are recorded as transfers from a cash, bank, or e-wallet account.
 - **Loans View**: Track Pag-IBIG MPL, SSS Salary Loan, BDO Personal Loan, etc., with monthly amortization and direct payment from fund sources. Payments apply estimated monthly interest (annual rate ÷ 12) before reducing principal; verify this estimate against your lender's statement.
 - **BNPL in Add Expense**: Support for SPayLater, Maya PayLater, Billease, and LazPayLater with installment terms from 1 to 12 months. Paying an installment updates the account balance and available limit; the final payment adjusts for cent rounding.
-
----
-
-### 5. Deployment Ready
-- Serve the Vite build and run the FastAPI backend on a Python host with PostgreSQL available. Run `npm run db:migrate` as part of deployment.
